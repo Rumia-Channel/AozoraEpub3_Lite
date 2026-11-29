@@ -7,7 +7,8 @@ use aozora_epub3_lite::pipeline::{
 use aozora_epub3_lite::{
     AozoraConfig, EpubAsset, EpubBook, Input, NavChapter, StyleSettings, TextEntry, TitleType,
     aozora_text_to_xhtml_sections_with_chapters, collect_image_alts, decode_text,
-    detect_meta_with_gaiji, escape_html, file_title_creator, image::process as process_image,
+    detect_meta_with_gaiji, escape_html, file_title_creator,
+    image::compresses_to_jpeg, image::process as process_image,
     image_references, inline_to_xhtml, remove_metadata_lines, tcy_label,
 };
 use std::env;
@@ -45,6 +46,10 @@ struct CliOptions {
     horizontal: Option<bool>,
     device: Option<String>,
     creator: Option<String>,
+    compress: Option<bool>,
+    jpeg_quality: Option<u32>,
+    max_width: Option<u32>,
+    max_height: Option<u32>,
     language: Option<String>,
     config_dirs: Vec<String>,
     preset: Option<String>,
@@ -93,6 +98,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         config.print_ivs_ssp = false;
         config.title_toc = false;
     }
+    apply_cli_image_overrides(&options, &mut config);
     apply_ini_defaults(&mut options, &config);
     let vertical = options
         .horizontal
@@ -123,6 +129,29 @@ fn run() -> Result<(), Box<dyn Error>> {
         )?;
     }
     Ok(())
+}
+
+/// 明示された CLI フラグは外部 INI の値に優先する。圧縮・品質・上限サイズは
+/// いずれも INI キーとして画像パイプラインに届く。
+fn apply_cli_image_overrides(options: &CliOptions, config: &mut AozoraConfig) {
+    if let Some(compress) = options.compress {
+        config.ini.set("ImageCompress", if compress { "1" } else { "0" });
+    }
+    if let Some(quality) = options.jpeg_quality {
+        config.ini.set("JpegQuality", quality.to_string());
+    }
+    if let Some(width) = options.max_width {
+        config.ini.set("ResizeW", "1");
+        config.ini.set("ResizeNumW", width.to_string());
+        // 表紙は CoverW/H (既定 0 = 無制限) を見るため、指定解像度を表紙にも
+        // 適用しないと表紙だけ原寸のまま残る
+        config.ini.set("CoverW", width.to_string());
+    }
+    if let Some(height) = options.max_height {
+        config.ini.set("ResizeH", "1");
+        config.ini.set("ResizeNumH", height.to_string());
+        config.ini.set("CoverH", height.to_string());
+    }
 }
 
 /// 既定の設定ディレクトリ。実行ファイルの隣（本家 AozoraEpub3 と同じ配置:
@@ -240,8 +269,9 @@ fn convert_input(
         let cover_setting = options.cover.as_deref();
         // NoIllust では本文から消えた挿絵を EPUB に格納しない
         let body_filter = config.no_illust.then(|| sections.concat());
+        let compress = config.ini.get_bool("ImageCompress").unwrap_or(false);
         let (mut assets, cover) =
-            collect_assets(&input, entry, &text, cover_setting, body_filter.as_deref())?;
+            collect_assets(&input, entry, &text, cover_setting, body_filter.as_deref(), compress)?;
         // 装飾を書き換え前に実行: 書き換え前の src（../image/{参照名}）から
         // 参照単位の available（拡張子違いの解決有無）を判定する。Java の
         // getImageWidthRatio(srcFilePath) は元の参照名で引けなければ ratio=0 → fit。
@@ -471,8 +501,21 @@ fn convert_image_only(
                 format!("unsupported image type: {path}"),
             )
         })?;
-        // Java: 出力拡張子は常に .jpg (.jpeg の jpeg を jpg に置換)
-        let output_name = format!("{:04}.{}", index + 1, extension.replace("jpeg", "jpg"));
+        // 圧縮時: 透過の無い静止画 PNG / WebP は JPEG に変わるため、出力
+        // 拡張子と media type を process の決定に合わせる。
+        let compress = config.ini.get_bool("ImageCompress").unwrap_or(false);
+        let output_media_type = if compresses_to_jpeg(&data, media_type, compress) {
+            "image/jpeg"
+        } else {
+            media_type
+        };
+        let output_extension = if output_media_type == "image/jpeg" {
+            "jpg".to_owned()
+        } else {
+            extension.replace("jpeg", "jpg")
+        };
+        // Java: .jpeg は .jpg に正規化する。圧縮時は JPEG 化された画像も .jpg
+        let output_name = format!("{:04}.{output_extension}", index + 1);
         // Java Epub3ImageWriter: 画像のみの EPUB は全ページが単ページ扱いなので
         // 単ページ画像の条件で回転を決める。
         let source_dimensions = image_dimensions(&data, media_type);
@@ -480,7 +523,7 @@ fn convert_image_only(
             .map(|dimensions| rotate_for_image(config, dimensions, ImagePageType::Page, true))
             .unwrap_or(0);
         let processed_data = process_image(&data, media_type, &config.ini, index == 0, rotate)?;
-        let dimensions = image_dimensions(&processed_data, media_type);
+        let dimensions = image_dimensions(&processed_data, output_media_type);
         let fragment = dimensions
             .map(|dimensions| svg_image_fragment(&output_name, dimensions))
             .unwrap_or_else(|| {
@@ -491,7 +534,7 @@ fn convert_image_only(
             });
         sections.push(fragment);
         assets.push(CollectedAsset {
-            asset: EpubAsset::new(format!("image/{output_name}"), media_type, processed_data),
+            asset: EpubAsset::new(format!("image/{output_name}"), output_media_type, processed_data),
             references: vec![output_name.clone()],
             available: vec![true],
             source: output_name.clone(),
@@ -712,6 +755,39 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CliOptions, Stri
                         .ok_or_else(|| "-enc requires a label".to_owned())?,
                 );
             }
+            "compress" => options.compress = Some(true),
+            "no-compress" => options.compress = Some(false),
+            "jpeg-quality" => {
+                let value = inline_value
+                    .or_else(|| iter.next())
+                    .ok_or_else(|| "--jpeg-quality requires a value".to_owned())?;
+                let quality = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|quality| (1..=100).contains(quality))
+                    .ok_or_else(|| format!("--jpeg-quality expects 1..100, got: {value}"))?;
+                options.jpeg_quality = Some(quality);
+            }
+            "max-width" => {
+                let value = inline_value
+                    .or_else(|| iter.next())
+                    .ok_or_else(|| "--max-width requires a value".to_owned())?;
+                options.max_width = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| format!("--max-width expects a pixel count, got: {value}"))?,
+                );
+            }
+            "max-height" => {
+                let value = inline_value
+                    .or_else(|| iter.next())
+                    .ok_or_else(|| "--max-height requires a value".to_owned())?;
+                options.max_height = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| format!("--max-height expects a pixel count, got: {value}"))?,
+                );
+            }
             "device" => {
                 options.device = Some(
                     inline_value
@@ -777,7 +853,15 @@ fn usage() -> &'static str {
      \x20 --language <lang>      EPUB language (default ja)\n\
      \x20 --creator <name>       override creator\n\
      \x20 --config-dir <dir>     configuration directory (repeatable)\n\
-     \x20 --preset <file>        load external preset INI settings"
+     \x20 --preset <file>        load external preset INI settings\n\
+     \x20 --compress             recompress images: opaque PNG/WebP become JPEG,\n\
+     \x20                         JPEGs are recompressed when smaller (INI ImageCompress)\n\
+     \x20 --no-compress          disable compression even when the INI enables it\n\
+     \x20 --jpeg-quality <1-100> JPEG quality (INI JpegQuality, default 80)\n\
+     \x20 --max-width <px>       shrink images wider than this, aspect ratio kept\n\
+     \x20                         (INI ResizeW/ResizeNumW)\n\
+     \x20 --max-height <px>      shrink images taller than this, aspect ratio kept\n\
+     \x20                         (INI ResizeH/ResizeNumH)"
 }
 
 #[cfg(test)]

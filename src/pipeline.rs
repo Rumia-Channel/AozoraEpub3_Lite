@@ -528,14 +528,23 @@ impl AssetPlan<'_> {
 /// of the cover, if any.
 /// `body` が `Some` のときは、変換後の本文に残っている参照だけを集める
 /// (Java `NoIllust` は挿絵を出力しないため、EPUB にも格納されない)。
+///
+/// `compress` は `ImageCompress` INI の値。有効なとき、透過を含まない静止画の
+/// PNG / WebP は `image::process` が JPEG バイトを出力するため、収集の時点で
+/// 拡張子と media type を `.jpg` / `image/jpeg` に切り替える (XHTML の参照名と
+/// manifest が処理後のバイト列と一致する必要がある)。判定は
+/// [`crate::image::compresses_to_jpeg`] と同じ規則で、メタデータ読み出しの
+/// ついでに1回だけ行う。アニメーション・透過あり・GIF・SVG は形式を変えない。
 pub fn collect_assets(
     input: &Input,
     entry: &TextEntry,
     text: &str,
     cover: Option<&str>,
     body: Option<&str>,
+    compress: bool,
 ) -> Result<(Vec<CollectedAsset>, Option<String>), Box<dyn Error>> {
-    plan_assets(input, entry, text, cover, body)?.finish(|request| {
+    let mut jpeg_conversions = std::collections::HashMap::new();
+    let (mut assets, cover) = plan_assets(input, entry, text, cover, body)?.finish(|request| {
         let data = if let Some(path) = request.filesystem_path {
             fs::read(path)?
         } else {
@@ -546,8 +555,36 @@ pub fn collect_assets(
                 )
             })?
         };
+        if compress {
+            jpeg_conversions.insert(
+                request.source.to_owned(),
+                crate::image::compresses_to_jpeg(&data, request.media_type, true),
+            );
+        }
         Ok(image_dimensions(&data, request.media_type))
-    })
+    })?;
+    if !compress {
+        return Ok((assets, cover));
+    }
+    // 表紙の EPUB パスを指すインデックスを変更名の前に確保する
+    // (`cover` は変換で拡張子が変わると古いパスを指したままになる)。
+    let cover_index = cover
+        .as_deref()
+        .and_then(|cover_path| assets.iter().position(|asset| asset.asset.path == cover_path));
+    for asset in &mut assets {
+        if jpeg_conversions.get(&asset.source).copied().unwrap_or(false) {
+            let jpeg_name = asset
+                .resolved
+                .rsplit_once('.')
+                .map(|(stem, _)| format!("{stem}.jpg"))
+                .unwrap_or_else(|| format!("{}.jpg", asset.resolved));
+            asset.asset.path = format!("image/{jpeg_name}");
+            asset.asset.media_type = "image/jpeg".to_owned();
+            asset.resolved = jpeg_name;
+        }
+    }
+    let cover = cover_index.map(|index| assets[index].asset.path.clone());
+    Ok((assets, cover))
 }
 
 /// Starts the same image collection as [`collect_assets`], without resolving

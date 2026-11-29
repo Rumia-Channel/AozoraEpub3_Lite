@@ -396,7 +396,7 @@ fn collects_and_reflows_images_from_a_file_source() {
         crate::aozora_text_to_xhtml_sections_with_chapters(text, &config, true).unwrap();
 
     // -c 0 (先頭の挿絵を表紙) 相当
-    let (mut assets, cover) = collect_assets(&input, &entry, text, Some("0"), None).unwrap();
+    let (mut assets, cover) = collect_assets(&input, &entry, text, Some("0"), None, false).unwrap();
     assert_eq!(assets.len(), 2, "両方の挿絵が解決される");
     assert_eq!(assets[0].asset.path, "image/0001.png");
     assert_eq!(assets[0].source, "dir/cover.png", "実ファイル名は source");
@@ -478,4 +478,47 @@ fn body_metadata_failure_precedes_later_cover_validation() {
     assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::BrokenPipe);
     let error = plan_assets(&input, entry, text, None, None).unwrap().complete().err().unwrap();
     assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::InvalidInput);
+}
+
+/// 不透明 PNG を圧縮有効で収集すると拡張子と media type が JPEG に切り替わり、
+/// 透過 PNG は PNG のまま残る (process の出力形式と一致しなければ EPUB が壊れる)。
+#[test]
+fn compression_renames_opaque_png_assets_to_jpeg() {
+    fn real_png(width: u32, height: u32, alpha: u8) -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba([120, 200, 80, alpha]));
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+    let text = "表題\n著者\n［＃挿絵（cover.png）入る］\n［＃挿絵（transparent.png）入る］\n";
+    let source = MemorySource::new(&[
+        ("dir/book.txt", text.as_bytes().to_vec()),
+        ("dir/cover.png", real_png(700, 900, 255)),
+        ("dir/transparent.png", real_png(700, 900, 100)),
+    ]);
+    let input = Input::from_source(std::sync::Arc::new(source)).unwrap();
+    let entry = input.text_entries()[0].clone();
+    let (assets, cover) = collect_assets(&input, &entry, text, Some("0"), None, true).unwrap();
+    assert_eq!(assets.len(), 2);
+    assert_eq!(assets[0].asset.path, "image/0001.jpg");
+    assert_eq!(assets[0].asset.media_type, "image/jpeg");
+    assert_eq!(assets[0].resolved, "0001.jpg");
+    assert_eq!(assets[1].asset.path, "image/0002.png");
+    assert_eq!(assets[1].asset.media_type, "image/png");
+    // 表紙のパスも変換後の名前を指す
+    assert_eq!(cover.as_deref(), Some("image/0001.jpg"));
+
+    // 圧縮無効では従来通り拡張子を保持する
+    let input = Input::from_source(std::sync::Arc::new(MemorySource::new(&[
+        ("dir/book.txt", text.as_bytes().to_vec()),
+        ("dir/cover.png", real_png(700, 900, 255)),
+        ("dir/transparent.png", real_png(700, 900, 100)),
+    ])))
+    .unwrap();
+    let entry = input.text_entries()[0].clone();
+    let (assets, cover) = collect_assets(&input, &entry, text, Some("0"), None, false).unwrap();
+    assert_eq!(assets[0].asset.path, "image/0001.png");
+    assert_eq!(cover.as_deref(), Some("image/0001.png"));
 }
