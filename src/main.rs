@@ -867,8 +867,8 @@ fn usage() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        AozoraConfig, CliOptions, TitleType, apply_ini_defaults, external_settings_path,
-        output_path, parse_args, remove_metadata_lines, usage,
+        AozoraConfig, CliOptions, TitleType, apply_cli_image_overrides, apply_ini_defaults,
+        external_settings_path, output_path, parse_args, remove_metadata_lines, usage,
     };
 
     use aozora_epub3_lite::{IniSettings, decode_text, detect_meta};
@@ -1144,5 +1144,74 @@ mod tests {
         );
         let name = out.file_name().unwrap().to_str().unwrap();
         assert_eq!(name, "[作者] タイトル 第1話.epub");
+    }
+    #[test]
+    fn parses_compression_flags() {
+        let options = parse(&[
+            "--compress",
+            "--jpeg-quality",
+            "85",
+            "--max-width",
+            "600",
+            "--max-height=800",
+            "a.txt",
+        ])
+        .unwrap();
+        assert_eq!(options.compress, Some(true));
+        assert_eq!(options.jpeg_quality, Some(85));
+        assert_eq!(options.max_width, Some(600));
+        assert_eq!(options.max_height, Some(800));
+
+        let options = parse(&["--no-compress", "a.txt"]).unwrap();
+        assert_eq!(options.compress, Some(false));
+
+        assert!(parse(&["--jpeg-quality", "0", "a.txt"]).is_err());
+        assert!(parse(&["--jpeg-quality", "101", "a.txt"]).is_err());
+        assert!(parse(&["--jpeg-quality", "abc", "a.txt"]).is_err());
+        assert!(parse(&["--max-width", "abc", "a.txt"]).is_err());
+    }
+
+    #[test]
+    fn usage_lists_compression_flags() {
+        for flag in [
+            "--compress",
+            "--no-compress",
+            "--jpeg-quality",
+            "--max-width",
+            "--max-height",
+        ] {
+            assert!(usage().contains(flag), "usage missing {flag}");
+        }
+    }
+
+    #[test]
+    fn cli_flags_override_ini_image_settings() {
+        // INI で圧縮・品質・リサイズが有効でも CLI フラグが上書きする
+        let mut config = AozoraConfig::from_ini(
+            IniSettings::parse("ImageCompress=1
+JpegQuality=50
+ResizeW=1
+ResizeNumW=400
+").unwrap(),
+        );
+        let options = parse(&[
+            "--no-compress", "--jpeg-quality", "90", "--max-width", "600", "a.txt",
+        ])
+        .unwrap();
+        apply_cli_image_overrides(&options, &mut config);
+        assert_eq!(config.ini.get("ImageCompress"), Some("0"));
+        assert_eq!(config.ini.get("JpegQuality"), Some("90"));
+        assert_eq!(config.ini.get("ResizeW"), Some("1"));
+        assert_eq!(config.ini.get("ResizeNumW"), Some("600"));
+        // フラグ未指定のキーは INI のまま
+        let options = parse(&["a.txt"]).unwrap();
+        let mut config = AozoraConfig::from_ini(
+            IniSettings::parse("ImageCompress=1
+JpegQuality=50
+").unwrap(),
+        );
+        apply_cli_image_overrides(&options, &mut config);
+        assert_eq!(config.ini.get("ImageCompress"), Some("1"));
+        assert_eq!(config.ini.get("JpegQuality"), Some("50"));
     }
 }

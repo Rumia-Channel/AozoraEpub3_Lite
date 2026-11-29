@@ -142,6 +142,11 @@ AozoraEpub3_Lite -of 作品.txt
 | `--creator <name>` | 著者名を上書き |
 | `--config-dir <dir>` | 注記定義ファイルなどを読むディレクトリを指定。複数回指定可能 |
 | `--preset <file>` | プリセット INI を読み込む |
+| `--compress` | 画像を圧縮する。透過を含まない PNG / WebP は JPEG に変換し、JPEG は小さくなる場合だけ再圧縮する。透過 PNG・GIF・アニメーションは変更しない（INI `ImageCompress`） |
+| `--no-compress` | INI で圧縮が有効でも無効にする |
+| `--jpeg-quality <1-100>` | JPEG 品質を指定。既定は 80（INI `JpegQuality`） |
+| `--max-width <px>` | この幅を超える画像をアスペクト比を保って縮小（INI `ResizeW`/`ResizeNumW`。表紙にも適用） |
+| `--max-height <px>` | この高さを超える画像をアスペクト比を保って縮小（INI `ResizeH`/`ResizeNumH`。表紙にも適用） |
 
 `-i` / `--ini` と `--preset` は排他的です。
 
