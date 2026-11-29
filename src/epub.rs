@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::io::{self, Seek, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 use zip::write::{SimpleFileOptions, StreamWriter, ZipWriter};
 use zip::{CompressionMethod, result::ZipError};
@@ -10,7 +11,8 @@ mod render;
 
 use render::{is_image_only, render_cover, render_nav, render_ncx, render_package, render_section};
 
-use crate::config::StyleSettings;
+use crate::config::{AozoraConfig, StyleSettings};
+use crate::pipeline::append_gaiji_from_markup;
 
 const MIMETYPE: &str = "application/epub+zip";
 const CONTAINER_XML: &str = "<?xml version=\"1.0\"?>\r\n<container\r\n version=\"1.0\"\r\n xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"\r\n>\r\n<rootfiles>\r\n<rootfile\r\n full-path=\"item/standard.opf\"\r\n media-type=\"application/oebps-package+xml\"\r\n/>\r\n</rootfiles>\r\n</container>\r\n";
@@ -274,13 +276,49 @@ impl EpubSection {
     }
 }
 
+/// Resident bytes for an EPUB entry. Static and shared sources can be passed
+/// to a streaming consumer without copying their payload.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EpubEntryData {
+    Owned(Vec<u8>),
+    Static(&'static [u8]),
+    Shared(Arc<Vec<u8>>),
+}
+
+impl AsRef<[u8]> for EpubEntryData {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl std::ops::Deref for EpubEntryData {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Static(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+}
+
+impl EpubEntryData {
+    fn into_vec(self) -> Vec<u8> {
+        match self {
+            Self::Owned(bytes) => bytes,
+            Self::Static(bytes) => bytes.to_vec(),
+            Self::Shared(bytes) => Arc::unwrap_or_clone(bytes),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EpubAsset {
     pub path: String,
     pub media_type: String,
-    /// Processed image bytes; `None` defers the bytes to the provider passed
-    /// to [`EpubBook::write_to_with`] so large images never stay resident.
-    pub data: Option<Vec<u8>>,
+    /// Resident bytes; `None` defers the bytes to the caller's asset provider.
+    pub data: Option<EpubEntryData>,
 }
 
 impl EpubAsset {
@@ -292,7 +330,7 @@ impl EpubAsset {
         Self {
             path: path.into(),
             media_type: media_type.into(),
-            data: Some(data.into()),
+            data: Some(EpubEntryData::Owned(data.into())),
         }
     }
 
@@ -541,6 +579,27 @@ impl EpubBook {
         self
     }
 
+    /// Collects gaiji fonts used by the resident body and the selected title
+    /// page. Call after setting title markup, before writing. For deferred body
+    /// sections, collect their fonts while rendering the fragments with
+    /// [`crate::append_gaiji_assets`].
+    pub fn embed_gaiji_fonts(&mut self, config: &AozoraConfig) -> io::Result<()> {
+        let mut title = [None; 2];
+        if self.sections.iter().any(is_title_page) {
+            if self.title_page_type != 2 && self.title_page_markup.is_some() {
+                title[0] = self.title_page_markup.as_deref();
+            } else {
+                title = [self.title_markup.as_deref(), self.creator_markup.as_deref()];
+            }
+        }
+        append_gaiji_from_markup(
+            &mut self.assets,
+            config,
+            self.sections.iter().map(|section| section.body_fragment.as_str())
+                .chain(title.into_iter().flatten()),
+        )
+    }
+
     pub fn write_to<W: Write + Seek>(&self, output: W) -> Result<W, EpubError> {
         self.write_to_with(output, |_| None)
     }
@@ -682,18 +741,27 @@ impl<W: Write> EpubStreamWriter<W> {
         })
     }
 
+    /// Renders the current entry as an owned buffer. Use
+    /// [`Self::render_current_data`] to avoid copying static or shared bytes.
+    pub fn render_current(&mut self, section: Option<&str>) -> Result<Vec<u8>, EpubError> {
+        self.render_current_data(section).map(EpubEntryData::into_vec)
+    }
+
     /// Renders only the current generated entry. Deferred sections require the
     /// replayed fragment; external assets are written directly with `write_chunk`.
-    /// Embedded asset buffers are moved out, so each current entry is rendered once.
-    pub fn render_current(&mut self, section: Option<&str>) -> Result<Vec<u8>, EpubError> {
+    /// Resident asset data is moved out and can be consumed in bounded chunks.
+    pub fn render_current_data(&mut self, section: Option<&str>) -> Result<EpubEntryData, EpubError> {
         self.check_active()?;
         let entry = self.entries.get(self.index)
             .ok_or(EpubError::InvalidMetadata("write past the last EPUB entry"))?;
-        if let EpubEntrySource::EmbeddedAsset(index) = entry.source {
-            let asset = &mut self.book.assets[index];
-            return asset.data.take().ok_or_else(|| EpubError::MissingAsset(asset.path.clone()));
+        match entry.source {
+            EpubEntrySource::EmbeddedAsset(index) => {
+                let asset = &mut self.book.assets[index];
+                asset.data.take().ok_or_else(|| EpubError::MissingAsset(asset.path.clone()))
+            }
+            EpubEntrySource::Static(bytes) => Ok(EpubEntryData::Static(bytes)),
+            _ => Ok(EpubEntryData::Owned(render_entry(&self.book, entry, section)?.into_owned())),
         }
-        Ok(render_entry(&self.book, entry, section)?.into_owned())
     }
 
     pub fn begin_current(&mut self) -> Result<(), EpubError> {
@@ -749,8 +817,8 @@ impl<W: Write> EpubStreamWriter<W> {
         let bytes = if let Some(path) = self.next_entry().and_then(|info| info.asset_path) {
             asset.ok_or(EpubError::MissingAsset(path))?
         } else {
-            rendered = self.render_current(None)?;
-            &rendered
+            rendered = self.render_current_data(None)?;
+            rendered.as_ref()
         };
         self.begin_current()?;
         self.write_chunk(bytes)?;

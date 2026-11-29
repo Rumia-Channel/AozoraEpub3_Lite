@@ -3,6 +3,44 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+#[cfg(feature = "embedded-gaiji")]
+include!(concat!(env!("OUT_DIR"), "/gaiji_fonts.rs"));
+
+#[cfg(not(feature = "embedded-gaiji"))]
+const BUILTIN_HAS_NON_DAKUTEN: bool = false;
+
+pub(crate) enum GaijiFont<'a> {
+    File(&'a Path),
+    Memory(&'a str, &'a Arc<Vec<u8>>),
+    #[cfg(feature = "embedded-gaiji")]
+    Builtin(&'static str, &'static [u8]),
+}
+
+impl<'a> GaijiFont<'a> {
+    pub(crate) fn file_name(&self) -> Option<&'a str> {
+        match self {
+            Self::File(path) => path.file_name()?.to_str(),
+            Self::Memory(name, _) => Some(name),
+            #[cfg(feature = "embedded-gaiji")]
+            Self::Builtin(name, _) => Some(name),
+        }
+    }
+}
+
+/// An in-memory font registered with [`AozoraConfig::register_gaiji_font_bytes`].
+#[derive(Clone)]
+pub struct GaijiFontBytes {
+    file_name: String,
+    bytes: Arc<Vec<u8>>,
+}
+
+fn is_font_extension(extension: &str) -> bool {
+    ["ttf", "ttc", "otf"]
+        .iter()
+        .any(|ext| extension.eq_ignore_ascii_case(ext))
+}
 
 #[derive(Debug)]
 pub enum ConfigError {
@@ -269,7 +307,10 @@ pub struct AozoraConfig {
     pub gaiji_alternatives: BTreeMap<String, String>,
     /// 画像ファイル（正規化パス）→ alt の最終値（Java imageAltMap 相当）
     pub image_alt_map: HashMap<String, String>,
+    /// Explicit file overrides keyed by lowercase GlyphWiki class names.
     pub gaiji_fonts: BTreeMap<String, PathBuf>,
+    /// Explicit in-memory overrides. Register via `register_gaiji_font_bytes`.
+    pub gaiji_font_bytes: BTreeMap<String, GaijiFontBytes>,
     pub latin_replacements: BTreeMap<String, String>,
     pub character_replacements: BTreeMap<String, String>,
     pub block_open_tags: BTreeMap<String, String>,
@@ -404,6 +445,7 @@ impl Default for AozoraConfig {
             gaiji_alternatives: BTreeMap::new(),
             image_alt_map: HashMap::new(),
             gaiji_fonts: BTreeMap::new(),
+            gaiji_font_bytes: BTreeMap::new(),
             latin_replacements: BTreeMap::new(),
             character_replacements: BTreeMap::new(),
             block_open_tags: BTreeMap::from([(
@@ -697,7 +739,9 @@ impl AozoraConfig {
         Ok(())
     }
 
-    fn load_gaiji_fonts(&mut self, directory: &Path) -> Result<(), ConfigError> {
+    /// Registers fonts in `directory` and its subdirectories without reading
+    /// their bytes. First directory wins on duplicates, as in `load_from_dirs`.
+    pub fn load_gaiji_fonts(&mut self, directory: &Path) -> Result<(), ConfigError> {
         if !directory.is_dir() {
             return Ok(());
         }
@@ -711,10 +755,7 @@ impl AozoraConfig {
             let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
                 continue;
             };
-            if !matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "ttf" | "ttc" | "otf"
-            ) {
+            if !is_font_extension(extension) {
                 continue;
             }
             let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
@@ -726,8 +767,65 @@ impl AozoraConfig {
         Ok(())
     }
 
-    pub(crate) fn gaiji_font(&self, class_name: &str) -> Option<&Path> {
-        self.gaiji_fonts.get(class_name).map(PathBuf::as_path)
+    /// Registers original sfnt bytes using a GlyphWiki file name such as
+    /// `u845b.ttf` or `u3048-u3099.ttf`. Re-registering replaces that font.
+    /// In-memory fonts override files and bundled fonts of the same class.
+    pub fn register_gaiji_font_bytes(
+        &mut self,
+        file_name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), ConfigError> {
+        let path = Path::new(file_name);
+        let stem = path.file_stem().and_then(|value| value.to_str()).unwrap_or_default();
+        let class = stem.to_ascii_lowercase();
+        let mut parts = class.split('-');
+        let is_code = |part: &str| {
+            part.strip_prefix('u').is_some_and(|hex| {
+                (1..=6).contains(&hex.len()) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+        };
+        if path.file_name().and_then(|value| value.to_str()) != Some(file_name)
+            || file_name.contains(['/', '\\'])
+            || !path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(is_font_extension)
+            || !parts.next().is_some_and(is_code)
+            || parts.next().is_some_and(|part| !is_code(part))
+            || parts.next().is_some()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid GlyphWiki font filename: {file_name}"),
+            ).into());
+        }
+        self.gaiji_font_bytes.insert(
+            class,
+            GaijiFontBytes {
+                file_name: file_name.to_owned(),
+                bytes: Arc::new(bytes),
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn has_non_dakuten_fonts(&self) -> bool {
+        BUILTIN_HAS_NON_DAKUTEN || !self.gaiji_fonts.is_empty() || !self.gaiji_font_bytes.is_empty()
+    }
+
+    pub(crate) fn gaiji_font(&self, class_name: &str) -> Option<GaijiFont<'_>> {
+        if let Some(font) = self.gaiji_font_bytes.get(class_name) {
+            return Some(GaijiFont::Memory(&font.file_name, &font.bytes));
+        }
+        if let Some(path) = self.gaiji_fonts.get(class_name) {
+            return Some(GaijiFont::File(path));
+        }
+        #[cfg(feature = "embedded-gaiji")]
+        if let Ok(index) = BUILTIN_FONTS.binary_search_by(|(class, _, _)| class.cmp(&class_name)) {
+            let (_, file_name, bytes) = BUILTIN_FONTS[index];
+            return Some(GaijiFont::Builtin(file_name, bytes));
+        }
+        None
     }
 
     pub fn load_tag_text(&mut self, input: &str) {

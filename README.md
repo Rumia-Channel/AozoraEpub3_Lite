@@ -17,7 +17,7 @@ Java 版 [AozoraEpub3](https://github.com/kyukyunyorituryo/AozoraEpub3) のう�
 - 注記タグは外から追加できる（`--config-dir` に `custom_chuki_tag.txt` を置くと既定の注記に加算。ライブラリは `AozoraConfig::load_tag_text`）
 - 縦書き・横書きに対応
 - 表紙、画像の回り込み、リサイズ・回転、単ページ画像の SVG 固定レイアウト化に対応
-- GlyphWiki の 1 文字フォントを EPUB に埋め込み可能
+- GlyphWiki の 1 文字フォントを EPUB に埋め込み可能（濁点・半濁点合成用のフォントは実行ファイルに内蔵）
 - Java ランタイム不要
 - Windows / macOS / Linux の x64 / ARM64 向けリリースを用意
 
@@ -27,7 +27,7 @@ GUI、Web 小説の取得、RAR 入力は対象外です。
 
 ビルド済みの実行ファイルは [Releases](https://github.com/Rumia-Channel/AozoraEpub3_Lite/releases) から入手できます。
 
-配布 ZIP には実行ファイルだけでなく、変換に必要な注記定義ファイル、外字フォント用ディレクトリ、プリセット、EPUB テンプレートも含まれています。ZIP を展開し、中のファイル構成を保ったまま使用してください。
+配布 ZIP には実行ファイルだけでなく、変換に必要な注記定義ファイル、プリセット、EPUB テンプレートも含まれています。ZIP を展開し、中のファイル構成を保ったまま使用してください。濁点・半濁点用の標準外字フォントは実行ファイルに内蔵されているため、`gaiji/` には説明書 (`README.txt`) と調整スクリプト (`convert.pe`) のみ同梱し、1 文字フォントの TTF は付属しません。
 
 macOS / Linux で実行権限が付いていない場合は、次のように設定します。
 
@@ -40,6 +40,14 @@ chmod +x AozoraEpub3_Lite
 ```sh
 cargo build --release
 ```
+
+既定では `embedded-gaiji` 機能が有効で、`assets/aozora/gaiji/` 以下の 1 文字フォント（濁点・半濁点合成用）が実行ファイルに埋め込まれます。フォントを内蔵しない軽量ビルドにする場合は機能を外します。
+
+```sh
+cargo build --release --no-default-features
+```
+
+`--no-default-features` のビルドでも、`gaiji/` ディレクトリの外部フォントとメモリ登録フォントはそのまま使えます。
 
 生成される実行ファイルは `target/release/AozoraEpub3_Lite`、Windows では `target/release/AozoraEpub3_Lite.exe` です。
 
@@ -158,7 +166,7 @@ AozoraEpub3_Lite -of 作品.txt
 AozoraEpub3_Lite(.exe)
 chuki_*.txt        # 青空文庫注記の変換定義
 replace.txt        # 文字置換規則
-gaiji/             # 外字用の 1 文字フォント
+gaiji/             # 外字用 1 文字フォントの配置場所（説明書と convert.pe のみ同梱。追加フォントは任意）
 presets/*.ini      # 変換設定・端末別プリセット
 template/          # EPUB テンプレート
 README.md
@@ -167,7 +175,7 @@ LICENSE.txt
 
 通常はこの構成のまま使えば、追加設定は不要です。
 
-実行時には、まず実行ファイルと同じディレクトリにある `chuki_*.txt` や `gaiji/` などを参照します。ソースツリーから開発中に実行した場合は、必要に応じて `assets/aozora/` を使用します。
+実行時には、まず実行ファイルと同じディレクトリにある `chuki_*.txt` や `gaiji/` などを参照します。横に無い場合は実行ファイルに埋め込まれた注記定義と外字フォントを使うため、開発中でも `assets/aozora/` や `gaiji/` のコピーは不要です。
 
 別の定義ファイル一式を使いたい場合は `--config-dir` で明示できます。
 
@@ -206,11 +214,13 @@ AozoraEpub3_Lite --preset presets/kobo_touch.ini 作品.txt
 
 ## 外字フォント
 
-`gaiji/` に GlyphWiki 形式の 1 文字フォントを置くと、対応する外字を EPUB に埋め込めます。
+濁点・半濁点合成用の標準 1 文字フォントは実行ファイルに内蔵されています（`embedded-gaiji` 機能、標準ビルドで有効）。`※［＃濁点付き平仮名え］` のような濁点外字は、フォントファイルを用意しなくても `DakutenType=2` の設定だけで EPUB に埋め込まれます。
 
-たとえば `u4e35.ttf` を用意すると、`※［＃U+4E35］` のような外字指定に対応できます。フォントは EPUB 内の `fonts/` に格納されます。
+それ以外の外字や、内蔵フォントを差し替えたい場合は、`gaiji/` に GlyphWiki 形式の 1 文字フォントを置きます。実行ファイルと同じディレクトリの `gaiji/`、または `--config-dir <dir>` の `<dir>/gaiji/` が参照され、同名クラスのフォントはこのファイルが内蔵分に優先します。ライブラリからは `AozoraConfig::register_gaiji_font_bytes` でメモリ上のバイト列を登録でき、これがファイル・内蔵の両方に優先します。
 
-フォントは [GlyphWiki](http://glyphwiki.org/wiki/) から入手できます。ファイル名の規則や調整方法は `gaiji/README.txt` を参照してください。
+たとえば `u4e35.ttf` を用意すると、`※［＃U+4E35］` のような外字指定に対応できます。本文で実際に使われたフォントだけが EPUB 内の `item/gaiji/` に格納され、`item/style/text.css` に対応する `@font-face` が差し込まれます。
+
+フォントは [GlyphWiki](http://glyphwiki.org/wiki/) から入手できます。ファイル名の規則や調整方法は `gaiji/README.txt` を参照してください。`--no-default-features` でビルドした場合は内蔵フォントが無いため、必要なフォントはこの `gaiji/` に置くか `register_gaiji_font_bytes` で登録してください。
 
 ## 生成される EPUB
 
@@ -227,7 +237,7 @@ AozoraEpub3_Lite --preset presets/kobo_touch.ini 作品.txt
     ├── xhtml/0001.xhtml ...
     ├── image/
     ├── style/
-    └── fonts/          # 外字フォントを使った場合のみ
+    └── gaiji/          # 外字フォントを使った場合のみ
 ```
 
 `nav.xhtml` は EPUB 3 のナビゲーション、`toc.ncx` は EPUB 2 系リーダーとの互換用です。
@@ -235,6 +245,11 @@ AozoraEpub3_Lite --preset presets/kobo_touch.ini 作品.txt
 ## Rust ライブラリとして使う
 
 変換処理は `aozora_epub3_lite` クレートとしても利用できます。
+
+> [!IMPORTANT]
+> **v0.1.x から v0.2.0 へ更新するライブラリ利用者へ:** `EpubAsset::data` は `Option<Vec<u8>>` から `Option<EpubEntryData>` に変わりました。アセットの生成は引き続き `EpubAsset::new` / `EpubAsset::lazy` を使えます。構造体リテラルでバイト列を渡す場合は `Some(EpubEntryData::Owned(bytes))` に変更してください。参照は従来どおり `data.as_deref()` で `Option<&[u8]>` として取得できます。`append_gaiji_assets` のエラー型を明示している場合は `std::io::Error` に変更してください。
+>
+> 標準外字フォントに外部ディレクトリは不要になりました。本文や扉の外字を通常の EPUB に入れるには、書き出し前に `book.embed_gaiji_fonts(&config)?` を呼びます。標準フォントをバイナリに含めたくない場合は `default-features = false` を指定してください。
 
 ```sh
 cargo add aozora_epub3_lite --git https://github.com/Rumia-Channel/AozoraEpub3_Lite
@@ -247,11 +262,12 @@ cargo add aozora_epub3_lite --git https://github.com/Rumia-Channel/AozoraEpub3_L
 aozora_epub3_lite = { git = "https://github.com/Rumia-Channel/AozoraEpub3_Lite" }
 ```
 
+ライブラリに標準外字フォントを含めない場合は、依存の指定に `default-features = false` を追加します。外部ファイルとメモリ登録は引き続き使えます。
+
 単純な TXT → EPUB の例:
 
 ```rust
 use std::fs::{self, File};
-use std::path::Path;
 
 use aozora_epub3_lite::{
     AozoraConfig, EpubBook, EpubMetadata,
@@ -259,14 +275,18 @@ use aozora_epub3_lite::{
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let config = AozoraConfig::load_from_dirs(&[Path::new("assets/aozora")], None)?;
+    let config = AozoraConfig {
+        dakuten_type: 2, // 合成できない濁点・半濁点に外字フォントを使う
+        ..AozoraConfig::default()
+    };
 
     let bytes = fs::read("作品.txt")?;
     let text = decode_text(&bytes, None)?;
     let sections = aozora_text_to_xhtml_sections_with_config(&text, &config)?;
 
     let metadata = EpubMetadata::new("作品タイトル", "urn:uuid:example");
-    let book = EpubBook::from_sections(metadata, sections).with_vertical(true);
+    let mut book = EpubBook::from_sections(metadata, sections).with_vertical(true);
+    book.embed_gaiji_fonts(&config)?;
 
     book.write_to(File::create("作品.epub")?)?;
     Ok(())
@@ -277,12 +297,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 主な公開 API:
 
-- `AozoraConfig`: INI、注記定義、外字フォントなどの設定を読み込む
+- `AozoraConfig`: INI、注記定義、外字フォントなどの設定を読み込む。`load_gaiji_fonts` で `gaiji/` ディレクトリを走査し、`register_gaiji_font_bytes` でメモリ上のフォントを登録できる（優先順位: メモリ登録 > 外部ファイル > 内蔵フォント）
 - `aozora_text_to_xhtml_sections*`: 青空文庫形式の本文を XHTML セクションへ変換する
 - `EpubBook` / `EpubAsset`: EPUB を組み立てて書き出す
 - `Input` / `FileSource`: TXT / ZIP / TXTZ / CBZ や独自の入力元を扱う
 - `decode_text`: 入力文字コードを判定して `String` に変換する
 - `BookMeta` / `TitleType`: タイトル・著者などのメタデータを推定する
+- `EpubBook::embed_gaiji_fonts`: 保持している本文断片と選択済み表題マークアップが参照する外字フォントを、実際に使った分だけアセットへ追加する。ライブラリ利用側は書き出し前に呼ぶ（遅延セクションの分は `append_gaiji_assets` で断片ごとに収集する）
 
 ### ストリーミング出力
 
@@ -306,6 +327,8 @@ book.write_to_stream_with(response_body, |epub_path| {
 ### 入力・エントリ単位のチャンク処理
 
 `EpubBook::stream_writer` は book の所有権を受け取り、全エントリの内容ではなく出力計画を保持します。`next_entry` で対象を選び、`begin_current` → `write_chunk` → `end_current` で 1 エントリを分割して書けます。静的エントリ・遅延 XHTML の描画には `render_current` を使い、最後に `finish` で ZIP を確定します。出力先が受け取るまで次の入力を読まない制御は呼び出し側で行ってください。
+
+静的エントリや共有・内蔵フォントのバイト列をコピーせずに取り出したい場合は、`render_current` の代わりに `render_current_data` を使います。戻り値の `EpubEntryData` は `AsRef<[u8]>` なので、そのまま `write_chunk` に分割して渡せます。
 
 本文も、`MetadataScanner` と `SectionStream` に行を順に渡すことで、既に処理した本文・XHTML を保持せず進められます。画像参照だけを集めた場合は `pipeline::plan_assets_from_references` を使えます。複数回読む入力の固定、非同期ストレージへの一時保存、キャンセル時の回収は呼び出し側の責務です。
 
