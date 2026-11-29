@@ -15,9 +15,8 @@ param(
 )
 
 # Builds the AozoraEpub3_Lite release package with the same layout as the
-# original AozoraEpub3: the executable sits next to chuki_*.txt / gaiji /
-# presets / template. At run time the binary reads the assets in its own
-# directory (see default_config_dir in src/main.rs).
+# original AozoraEpub3: the executable sits next to optional chuki_*.txt /
+# gaiji / presets / template. Standard gaiji fonts are built into the binary.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -109,8 +108,10 @@ try {
         Add-FileToArchive -Archive $archive -SourcePath $file.FullName -EntryPath ("presets/" + $file.Name)
     }
 
-    # Gaiji fonts and the EPUB template.
-    Add-DirectoryToArchive -Archive $archive -SourceDir (Join-Path $assetDir "gaiji") -EntryRoot "gaiji"
+    # Instructions and utilities for user-supplied gaiji, not the built-in TTFs.
+    foreach ($file in @("README.txt", "convert.pe")) {
+        Add-FileToArchive -Archive $archive -SourcePath (Join-Path $assetDir "gaiji/$file") -EntryPath "gaiji/$file"
+    }
     Add-DirectoryToArchive -Archive $archive -SourceDir (Join-Path $assetDir "template") -EntryRoot "template"
 
     # Documentation.

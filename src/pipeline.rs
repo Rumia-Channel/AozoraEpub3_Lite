@@ -29,12 +29,15 @@ use crate::{
     AozoraConfig, BookMeta, ChapterRecord, EpubAsset, EpubMetadata, Input, TextEntry,
     apply_alt_upright, escape_html, image_reference_occurrences, inline_to_xhtml,
 };
+use crate::config::GaijiFont;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Adds the font assets referenced by rendered XHTML, in first-use order.
+/// Repeated calls can collect fonts from successive streamed fragments.
 pub fn append_gaiji_assets(
     assets: &mut Vec<EpubAsset>,
     config: &AozoraConfig,
@@ -42,42 +45,48 @@ pub fn append_gaiji_assets(
     title_markup: &str,
     creator_markup: Option<&str>,
     title_page_markup: Option<&str>,
-) -> Result<(), Box<dyn Error>> {
-    let mut font_entries = config.gaiji_fonts.iter().collect::<Vec<_>>();
-    let mut markup = sections.join("\n");
-    markup.push_str(title_markup);
-    if let Some(creator_markup) = creator_markup {
-        markup.push_str(creator_markup);
-    }
-    if let Some(title_page_markup) = title_page_markup {
-        markup.push_str(title_page_markup);
-    }
-    font_entries.sort_by_key(|(class_name, _)| {
-        markup
-            .find(&format!("class=\"glyph {class_name}\""))
-            .unwrap_or(usize::MAX)
-    });
-    for (class_name, path) in font_entries {
-        let marker = format!("class=\"glyph {class_name}\"");
-        let used = sections.iter().any(|section| section.contains(&marker))
-            || title_markup.contains(&marker)
-            || creator_markup.is_some_and(|markup| markup.contains(&marker))
-            || title_page_markup.is_some_and(|markup| markup.contains(&marker));
-        if !used {
-            continue;
+) -> io::Result<()> {
+    append_gaiji_from_markup(
+        assets,
+        config,
+        sections.iter().map(String::as_str).chain(
+            [Some(title_markup), creator_markup, title_page_markup].into_iter().flatten(),
+        ),
+    )
+}
+
+pub(crate) fn append_gaiji_from_markup<'a>(
+    assets: &mut Vec<EpubAsset>,
+    config: &AozoraConfig,
+    fragments: impl IntoIterator<Item = &'a str>,
+) -> io::Result<()> {
+    const GLYPH: &str = "<span class=\"glyph ";
+    for fragment in fragments {
+        for (start, _) in fragment.match_indices(GLYPH) {
+            let Some((class_name, _)) = fragment[start + GLYPH.len()..].split_once('"') else {
+                continue;
+            };
+            let Some(font) = config.gaiji_font(class_name) else {
+                continue;
+            };
+            let Some(file_name) = font.file_name() else {
+                continue;
+            };
+            if assets.iter().any(|asset| asset.path.strip_prefix("gaiji/") == Some(file_name)) {
+                continue;
+            }
+            let data = match font {
+                GaijiFont::File(path) => crate::EpubEntryData::Owned(fs::read(path)?),
+                GaijiFont::Memory(_, bytes) => crate::EpubEntryData::Shared(bytes.clone()),
+                #[cfg(feature = "embedded-gaiji")]
+                GaijiFont::Builtin(_, bytes) => crate::EpubEntryData::Static(bytes),
+            };
+            assets.push(EpubAsset {
+                path: format!("gaiji/{file_name}"),
+                media_type: "application/font-sfnt".to_owned(),
+                data: Some(data),
+            });
         }
-        let Some(file_name) = path.file_name().and_then(OsStr::to_str) else {
-            continue;
-        };
-        let epub_path = format!("gaiji/{file_name}");
-        if assets.iter().any(|asset| asset.path == epub_path) {
-            continue;
-        }
-        assets.push(EpubAsset::new(
-            epub_path,
-            "application/font-sfnt",
-            fs::read(path)?,
-        ));
     }
     Ok(())
 }

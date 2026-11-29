@@ -1,5 +1,5 @@
 use aozora_epub3_lite::pipeline::{
-    CollectedAsset, ImagePageType, append_gaiji_assets, build_metadata, build_title_page_markup,
+    CollectedAsset, ImagePageType, build_metadata, build_title_page_markup,
     collect_assets, compare_image_names, decorate_image_tags, image_dimensions, is_auto_cover,
     media_type_for_extension, reflow_image_sections, remove_image_sources,
     remove_missing_image_sources, rewrite_image_source, rotate_for_image, svg_image_fragment,
@@ -77,9 +77,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         .into());
     }
     let preset = external_settings_path(&options)?;
-    let uses_builtin_config = options.config_dirs.is_empty();
-    let config_dirs = if uses_builtin_config {
-        vec![default_config_dir()]
+    let config_dirs: Vec<PathBuf> = if options.config_dirs.is_empty() {
+        default_config_dir().into_iter().collect()
     } else {
         options.config_dirs.iter().map(PathBuf::from).collect()
     };
@@ -154,21 +153,19 @@ fn apply_cli_image_overrides(options: &CliOptions, config: &mut AozoraConfig) {
     }
 }
 
-/// 既定の設定ディレクトリ。実行ファイルの隣（本家 AozoraEpub3 と同じ配置:
-/// `chuki_*.txt` や `gaiji/` が実行ファイルと同じディレクトリにある）を
-/// 優先し、無ければ開発用の `assets/aozora` にフォールバックする。
-/// 配布バイナリは実行ファイル隣の資産で動く。
-fn default_config_dir() -> PathBuf {
+/// Optional user overrides next to the executable. Without a sidecar config,
+/// the library reads its compiled-in tables and fonts.
+fn default_config_dir() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(directory) = exe.parent()
     {
         let has_aozora_assets =
             directory.join("chuki_tag.txt").is_file() || directory.join("gaiji").is_dir();
         if has_aozora_assets {
-            return directory.to_path_buf();
+            return Some(directory.to_path_buf());
         }
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/aozora")
+    None
 }
 
 fn apply_ini_defaults(options: &mut CliOptions, config: &AozoraConfig) {
@@ -368,15 +365,6 @@ fn convert_input(
             );
             fragments.pop().unwrap_or_default()
         });
-        let mut gaiji_assets = Vec::new();
-        append_gaiji_assets(
-            &mut gaiji_assets,
-            config,
-            &sections,
-            &title_markup,
-            creator_markup.as_deref(),
-            title_page_markup.as_deref(),
-        )?;
         let metadata = build_metadata(
             &title,
             creator,
@@ -404,17 +392,13 @@ fn convert_input(
             .with_style(StyleSettings::from_ini(&config.ini))
             .with_toc_nest(config.nav_nest, config.ncx_nest)
             .with_title_toc(config.title_toc)
-            .with_assets(
-                assets
-                    .iter()
-                    .map(|collected| collected.asset.clone())
-                    .chain(gaiji_assets),
-            )
+            .with_assets(assets.iter().map(|collected| collected.asset.clone()))
             .with_chapters(nav_chapters)
             .with_metadata_markup(title_markup, creator_markup);
         if let Some(title_page_markup) = title_page_markup {
             book = book.with_title_page_markup(title_page_markup);
         }
+        book.embed_gaiji_fonts(config)?;
         if let Some(cover) = cover {
             // Java cover.vm の viewport / viewBox は表紙画像の元寸法を使う。
             let cover_dimensions = assets

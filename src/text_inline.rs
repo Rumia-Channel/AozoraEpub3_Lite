@@ -1404,19 +1404,32 @@ fn glyph_font_for_sequence(
     index: usize,
     config: &AozoraConfig,
 ) -> Option<(String, usize)> {
-    let base = *chars.get(index)?;
-    if let Some(variation) = chars.get(index + 1).copied().and_then(variation_code) {
-        let ivs_class = format!("u{:x}-u{:x}", base as u32, variation);
-        if config.gaiji_font(&ivs_class).is_some() {
-            return Some((ivs_class, 2));
-        }
-        let base_class = format!("u{:x}", base as u32);
-        if config.gaiji_font(&base_class).is_some() {
-            return Some((base_class, 2));
-        }
+    if !config.has_non_dakuten_fonts() {
+        return None;
     }
-    let base_class = format!("u{:x}", base as u32);
-    config.gaiji_font(&base_class).map(|_| (base_class, 1))
+    let base = *chars.get(index)?;
+    let variation = chars.get(index + 1).copied().and_then(variation_code);
+    if variation.is_some()
+        && let Some(class) = glyph_font_class(config, base, variation)
+    {
+        return Some((class, 2));
+    }
+    glyph_font_class(config, base, None).map(|class| (class, 1 + usize::from(variation.is_some())))
+}
+
+fn glyph_font_class(config: &AozoraConfig, base: char, variant: Option<u32>) -> Option<String> {
+    use std::io::Write as _;
+
+    // At most `u10ffff-u10ffff`; do not allocate for characters without a font.
+    let mut buffer = [0; 15];
+    let mut tail = buffer.as_mut_slice();
+    write!(tail, "u{:x}", base as u32).unwrap();
+    if let Some(variant) = variant {
+        write!(tail, "-u{variant:x}").unwrap();
+    }
+    let size = 15 - tail.len();
+    let class = std::str::from_utf8(&buffer[..size]).unwrap();
+    config.gaiji_font(class).map(|_| class.to_owned())
 }
 
 fn variation_code(character: char) -> Option<u32> {
@@ -2271,19 +2284,12 @@ fn push_text_char(
             return 2;
         }
         if config.dakuten_type == 2
-            && config
-                .gaiji_font(&format!(
-                    "u{:x}-u{:x}",
-                    chars[index] as u32,
-                    if mark == '゛' { 0x3099 } else { 0x309a }
-                ))
-                .is_some()
+            && let Some(class_name) = glyph_font_class(
+                config,
+                chars[index],
+                Some(if mark == '゛' { 0x3099 } else { 0x309a }),
+            )
         {
-            let class_name = format!(
-                "u{:x}-u{:x}",
-                chars[index] as u32,
-                if mark == '゛' { 0x3099 } else { 0x309a }
-            );
             output.push_str(&glyph_span(&class_name, chars[index]));
             return 2;
         }
