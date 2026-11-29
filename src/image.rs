@@ -1,11 +1,14 @@
 use crate::config::IniSettings;
-use image::codecs::jpeg::JpegEncoder;
-use image::imageops::{self, FilterType};
-use image::{
-    DynamicImage, ExtendedColorType, GenericImageView, ImageEncoder, ImageFormat, ImageReader,
-};
+use image::Pixel;
+use image::{DynamicImage, GenericImageView, ImageFormat, ImageReader};
 use std::fmt;
 use std::io::Cursor;
+
+#[path = "image_animation.rs"]
+mod animation;
+#[path = "image_pixels.rs"]
+mod pixels;
+pub use pixels::{RgbaRows, RowDepth, SourceRows};
 
 #[derive(Debug)]
 pub enum ImageError {
@@ -46,6 +49,7 @@ struct ImageOptions {
     max_height: u32,
     rotate: i32,
     jpeg_quality: u8,
+    compress: bool,
     gamma: Option<f32>,
     auto_margin_limit_h: u32,
     auto_margin_limit_v: u32,
@@ -92,6 +96,7 @@ impl ImageOptions {
             max_height,
             rotate,
             jpeg_quality,
+            compress: ini.get_bool("ImageCompress").unwrap_or(false),
             gamma,
             auto_margin_limit_h: if auto_margin_enabled {
                 get_u32(ini, "AutoMarginLimitH", 0)
@@ -122,15 +127,6 @@ impl ImageOptions {
             },
         }
     }
-
-    fn changes_pixels(self) -> bool {
-        self.max_width > 0
-            || self.max_height > 0
-            || self.rotate != 0
-            || self.gamma.is_some()
-            || self.auto_margin_limit_h > 0
-            || self.auto_margin_limit_v > 0
-    }
 }
 
 fn get_u32(ini: &IniSettings, key: &str, default: u32) -> u32 {
@@ -157,8 +153,11 @@ fn image_format(media_type: &str) -> Option<ImageFormat> {
     }
 }
 
+/// Header-only dimensions. The magic bytes win over the declared media type
+/// so converted assets (PNG bytes behind a JPEG media type) still report
+/// their real size for resize decisions.
 pub fn dimensions(data: &[u8], media_type: &str) -> Option<(u32, u32)> {
-    let format = image_format(media_type)?;
+    let format = image::guess_format(data).ok().or_else(|| image_format(media_type))?;
     let reader = ImageReader::with_format(Cursor::new(data), format);
     reader.into_dimensions().ok()
 }
@@ -166,6 +165,17 @@ pub fn dimensions(data: &[u8], media_type: &str) -> Option<(u32, u32)> {
 /// `rotate` は Java の `imageInfo.rotateAngle` 相当。呼び出し側が
 /// `RotateImage` と画像の向き・画面の向きから決める (Java も同じ条件でしか
 /// 設定しない)。
+///
+/// `media_type` は入力拡張子から推定された宣言タイプで、実際のデコードは
+/// バイト列のマジックナンバーで決める (圧縮で出力形式が変わっても入力側の
+/// 解釈がずれないようにするため)。`ImageCompress` INI が有効なとき:
+///
+/// - 静止画の PNG / BMP / WebP で透過を含まないものは JPEG に変換する
+///   (出力バイト列の形式が入力と変わり得る。拡張子の決定は
+///   [`compresses_to_jpeg`] / [`probe`] を使って収集時に行うこと)
+/// - JPEG 入力は再圧縮し、元より小さい場合だけ採用する (ピクセル変換が
+///   入った場合は再エンコードが必須なので大小比較はしない)
+/// - アニメーションと透過を含む画像は形式を変えず、GIF は変換しない
 pub fn process(
     data: &[u8],
     media_type: &str,
@@ -173,83 +183,479 @@ pub fn process(
     cover: bool,
     rotate: i32,
 ) -> Result<Vec<u8>, ImageError> {
-    let format = image_format(media_type)
-        .ok_or_else(|| ImageError::UnsupportedFormat(media_type.to_owned()))?;
+    let format = detect_format(data, media_type)?;
     let options = ImageOptions::from_ini(ini, cover, rotate);
-    if !options.changes_pixels() {
-        return Ok(data.to_vec());
+    let resize_needed = dimensions(data, media_type).is_some_and(|(width, height)| {
+        (options.max_width > 0 && width > options.max_width)
+            || (options.max_height > 0 && height > options.max_height)
+    });
+    let pixel_work = options.rotate != 0
+        || options.gamma.is_some()
+        || options.auto_margin_limit_h > 0
+        || options.auto_margin_limit_v > 0
+        || resize_needed;
+    if pixel_work {
+        // アニメーションはフレームごとに元のコンテナ形式で書き戻す。
+        // 圧縮の形式変換はアニメーションには適用しない。
+        if let Some(output) = animation::process(data, format, options)? {
+            return Ok(output);
+        }
+    } else {
+        if !options.compress {
+            return Ok(data.to_vec());
+        }
+        if is_animated(data, format) {
+            // アニメーションは変換も再圧縮もしない (素通し)。
+            return Ok(data.to_vec());
+        }
     }
     let source = image::load_from_memory_with_format(data, format)
         .map_err(|error| ImageError::Decode(error.to_string()))?;
-    let (source_width, source_height) = source.dimensions();
-    if source_width == 0 || source_height == 0 {
-        return Err(ImageError::InvalidDimensions);
+    let (image, changed) = transform(source, options)?;
+    let convert = options.compress && converts_to_jpeg(format) && scan_opaque(&image);
+    if convert {
+        // 形式変換は収集時に決めた拡張子との一貫性が必須なので、
+        // 出力が大きくなっても採用する (透過の無い PNG は概ね JPEG が小さい)。
+        return encode_jpeg(&image, options.jpeg_quality);
+    }
+    if changed {
+        return encode(&image, format, options.jpeg_quality);
+    }
+    if options.compress && format == ImageFormat::Jpeg {
+        let encoded = encode_jpeg(&image, options.jpeg_quality)?;
+        if encoded.len() < data.len() {
+            return Ok(encoded);
+        }
+    }
+    Ok(data.to_vec())
+}
+
+/// Input format detection: the magic bytes win over the declared media type,
+/// so a compressed asset whose output media type no longer matches its source
+/// bytes still decodes correctly.
+fn detect_format(data: &[u8], media_type: &str) -> Result<ImageFormat, ImageError> {
+    if let Ok(format) = image::guess_format(data) {
+        return Ok(format);
+    }
+    image_format(media_type).ok_or_else(|| ImageError::UnsupportedFormat(media_type.to_owned()))
+}
+
+/// Formats that become JPEG under `ImageCompress` when fully opaque.
+/// GIF stays untouched: palette line art degrades badly as JPEG.
+fn converts_to_jpeg(format: ImageFormat) -> bool {
+    matches!(format, ImageFormat::Png | ImageFormat::Bmp | ImageFormat::WebP)
+}
+
+/// Static metadata for compression and layout decisions. Image bytes are
+/// never retained; probing decodes at most once, only when the header alone
+/// cannot settle transparency.
+#[derive(Clone, Copy, Debug)]
+pub struct ImageProbe {
+    pub width: u32,
+    pub height: u32,
+    /// 透過ピクセルを含まない (アルファチャンネルが無いか全て不透明)。
+    pub opaque: bool,
+    /// アニメーションを含む。GIF はフレーム数を見ず常に true を返す
+    /// (GIF は変換対象外なので判定結果に影響しない)。
+    pub animated: bool,
+}
+
+/// Reads dimensions, transparency and animation for one image. `None` when
+/// the media type is unsupported or the header is unreadable.
+pub fn probe(data: &[u8], media_type: &str) -> Option<ImageProbe> {
+    let format = image_format(media_type)?;
+    let (width, height) = dimensions(data, media_type)?;
+    let animated = is_animated(data, format);
+    let opaque = probe_opaque(data, format);
+    Some(ImageProbe { width, height, opaque, animated })
+}
+
+/// Whether `process` outputs JPEG bytes for this input when compression is
+/// on (`compress` is the `ImageCompress` INI flag, read by the caller).
+/// Asset naming must use the same decision so the EPUB extension and media
+/// type match the processed bytes. Decodes at most once for transparency.
+pub fn compresses_to_jpeg(data: &[u8], media_type: &str, compress: bool) -> bool {
+    if !compress {
+        return false;
+    }
+    let Some(format) = image_format(media_type) else {
+        return false;
+    };
+    if !converts_to_jpeg(format) {
+        return false;
+    }
+    probe(data, media_type).is_some_and(|probe| probe.opaque && !probe.animated)
+}
+
+fn is_animated(data: &[u8], format: ImageFormat) -> bool {
+    match format {
+        // GIF は変換対象外なので、フレーム数を数えず常にアニメーション扱いにする。
+        ImageFormat::Gif => true,
+        ImageFormat::Png => png_has_chunk(data, b"acTL"),
+        ImageFormat::WebP => webp_vp8x_flags(data).is_some_and(|flags| flags & 0x02 != 0),
+        _ => false,
+    }
+}
+
+fn probe_opaque(data: &[u8], format: ImageFormat) -> bool {
+    match format {
+        // JPEG はアルファチャンネルを持たない。
+        ImageFormat::Jpeg => true,
+        ImageFormat::Png => png_opaque(data),
+        _ => decode_scan_opaque(data, format),
+    }
+}
+
+/// PNG transparency without decoding pixels where possible. Color types
+/// 0/2/3 are opaque unless a meaningful tRNS chunk exists; alpha-bearing
+/// color types 4/6 need one pixel scan because generated illustrations are
+/// often RGBA yet fully opaque.
+fn png_opaque(data: &[u8]) -> bool {
+    if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return false;
+    }
+    let mut color_type = None;
+    let mut transparent = false;
+    let mut index = 8;
+    while index + 8 <= data.len() {
+        let length = u32::from_be_bytes(data[index..index + 4].try_into().unwrap_or([0; 4])) as usize;
+        let chunk = &data[index + 4..index + 8];
+        let end = index + 12 + length;
+        if end > data.len() {
+            break;
+        }
+        match chunk {
+            b"IHDR" if length >= 10 => color_type = Some(data[index + 8 + 9]),
+            b"tRNS" => {
+                let payload = &data[index + 8..index + 8 + length];
+                // パレット PNG は alpha < 255 のエントリ、 gray/RGB は tRNS の
+                // 存在自体を透過ありと見なす (対象色が実際に使われるかは追わない
+                // 保守的な判定)。
+                if payload.iter().any(|alpha| *alpha != 255) {
+                    transparent = true;
+                }
+            }
+            b"IDAT" => break,
+            _ => {}
+        }
+        index = end;
+    }
+    match color_type {
+        // グレー / RGB / パレット: tRNS が無ければ不透明。
+        Some(0 | 2 | 3) => !transparent,
+        // アルファ付き: 実際に透過ピクセルがあるかだけスキャンする。
+        Some(4 | 6) => decode_scan_opaque(data, ImageFormat::Png),
+        _ => false,
+    }
+}
+
+fn png_has_chunk(data: &[u8], wanted: &[u8; 4]) -> bool {
+    if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return false;
+    }
+    let mut index = 8;
+    while index + 8 <= data.len() {
+        let length = u32::from_be_bytes(data[index..index + 4].try_into().unwrap_or([0; 4])) as usize;
+        if &data[index + 4..index + 8] == wanted {
+            return true;
+        }
+        let end = index + 12 + length;
+        if end > data.len() || &data[index + 4..index + 8] == b"IDAT" {
+            return false;
+        }
+        index = end;
+    }
+    false
+}
+
+fn webp_vp8x_flags(data: &[u8]) -> Option<u8> {
+    if data.len() < 30 || !data.starts_with(b"RIFF") || &data[8..12] != b"WEBP" {
+        return None;
+    }
+    if &data[12..16] != b"VP8X" {
+        return None;
+    }
+    Some(data[20])
+}
+
+/// Decodes once and scans whether every alpha value is fully opaque.
+/// Undecodable data counts as transparent: conversion is then skipped, which
+/// is the safe fallback because the EPUB keeps the original bytes.
+fn decode_scan_opaque(data: &[u8], format: ImageFormat) -> bool {
+    let Ok(image) = image::load_from_memory_with_format(data, format) else {
+        return false;
+    };
+    scan_opaque(&image)
+}
+
+fn scan_opaque(image: &DynamicImage) -> bool {
+    if !image.color().has_alpha() {
+        return true;
+    }
+    match image {
+        DynamicImage::ImageLumaA8(buffer) => buffer.pixels().all(|pixel| pixel.0[1] == 255),
+        DynamicImage::ImageRgba8(buffer) => buffer.pixels().all(|pixel| pixel.0[3] == 255),
+        DynamicImage::ImageLumaA16(buffer) => buffer.pixels().all(|pixel| pixel.0[1] == u16::MAX),
+        DynamicImage::ImageRgba16(buffer) => buffer.pixels().all(|pixel| pixel.0[3] == u16::MAX),
+        DynamicImage::ImageRgba32F(buffer) => buffer.pixels().all(|pixel| pixel.0[3] >= 1.0),
+        _ => true,
+    }
+}
+
+/// Whether the configured operation needs pixels. A resize that already fits is
+/// a byte-preserving transfer, including every APNG/GIF/WebP frame and ancillary chunk.
+pub fn needs_pixel_transform(
+    ini: &IniSettings,
+    cover: bool,
+    rotate: i32,
+    dimensions: (u32, u32),
+) -> bool {
+    let options = ImageOptions::from_ini(ini, cover, rotate);
+    options.rotate != 0 || options.gamma.is_some()
+        || options.auto_margin_limit_h > 0 || options.auto_margin_limit_v > 0
+        || (options.max_width > 0 && dimensions.0 > options.max_width)
+        || (options.max_height > 0 && dimensions.1 > options.max_height)
+}
+
+/// Transforms one composited frame. Ownership is transferred to avoid a decoded
+/// pixel copy; animation consumers retain timing/disposal metadata themselves.
+pub fn transform_frame(
+    source: DynamicImage,
+    ini: &IniSettings,
+    cover: bool,
+    rotate: i32,
+) -> Result<DynamicImage, ImageError> {
+    transform(source, ImageOptions::from_ini(ini, cover, rotate)).map(|(image, _)| image)
+}
+
+/// Metadata-only geometry pass for an animation. Auto-margin cropping uses the
+/// intersection of safe margins across frames, not independent moving canvases.
+pub struct AnimationTransform {
+    options: ImageOptions,
+    dimensions: Option<(u32, u32)>,
+    margins: Option<Margins>,
+    frames: u32,
+}
+
+impl AnimationTransform {
+    pub fn new(ini: &IniSettings, cover: bool, rotate: i32) -> Self {
+        Self::with_options(ImageOptions::from_ini(ini, cover, rotate))
     }
 
-    let margins = if options.auto_margin_limit_h > 0 || options.auto_margin_limit_v > 0 {
-        plain_margin(&source, options)
+    fn with_options(options: ImageOptions) -> Self {
+        Self { options, dimensions: None, margins: None, frames: 0 }
+    }
+
+    /// Initializes a fixed-canvas transform without decoding or copying pixels.
+    /// Auto-margin requires `observe` instead, because its geometry depends on content.
+    pub fn from_dimensions(
+        ini: &IniSettings, cover: bool, rotate: i32, dimensions: (u32, u32),
+    ) -> Result<Self, ImageError> {
+        let options = ImageOptions::from_ini(ini, cover, rotate);
+        if dimensions.0 == 0 || dimensions.1 == 0 {
+            return Err(ImageError::InvalidDimensions);
+        }
+        if options.auto_margin_limit_h > 0 || options.auto_margin_limit_v > 0 {
+            return Err(ImageError::Decode("automatic margins require a frame geometry pass".to_owned()));
+        }
+        Ok(Self { options, dimensions: Some(dimensions), margins: None, frames: 0 })
+    }
+
+    pub fn observe(&mut self, source: &DynamicImage) -> Result<(), ImageError> {
+        let dimensions = source.dimensions();
+        if dimensions.0 == 0 || dimensions.1 == 0
+            || self.dimensions.is_some_and(|expected| expected != dimensions) {
+            return Err(ImageError::InvalidDimensions);
+        }
+        let margins = frame_margins(source, self.options);
+        self.margins = if self.frames == 0 {
+            margins
+        } else {
+            self.margins.zip(margins).map(|(left, right)| Margins {
+                left: left.left.min(right.left),
+                top: left.top.min(right.top),
+                right: left.right.min(right.right),
+                bottom: left.bottom.min(right.bottom),
+            })
+        };
+        self.dimensions = Some(dimensions);
+        self.frames = self.frames.checked_add(1).ok_or(ImageError::InvalidDimensions)?;
+        Ok(())
+    }
+
+    pub fn frame_count(&self) -> u32 {
+        self.frames
+    }
+
+    pub fn apply(&self, source: DynamicImage) -> Result<DynamicImage, ImageError> {
+        if self.dimensions != Some(source.dimensions()) {
+            return Err(ImageError::InvalidDimensions);
+        }
+        transform_with_margins(source, self.options, self.margins).map(|(image, _)| image)
+    }
+
+    /// Samples a retained compositing canvas without cloning it. Only the target
+    /// image and row-sized Catmull-Rom scratch are allocated.
+    pub fn apply_ref(&self, source: &DynamicImage) -> Result<DynamicImage, ImageError> {
+        if self.dimensions != Some(source.dimensions()) {
+            return Err(ImageError::InvalidDimensions);
+        }
+        let geometry = TransformGeometry::new(source.dimensions(), self.options, self.margins)?;
+        let mut output = pixels::borrowed(source, geometry)?;
+        if let Some(gamma) = self.options.gamma {
+            apply_gamma(&mut output, gamma)?;
+        }
+        Ok(output)
+    }
+
+    /// Streams transformed RGBA8 rows while preserving the caller's compositing
+    /// canvas. Pull and encode one row before requesting the next.
+    pub fn rgba_rows<'a>(&self, source: &'a image::RgbaImage) -> Result<RgbaRows<'a>, ImageError> {
+        if self.dimensions != Some(source.dimensions()) {
+            return Err(ImageError::InvalidDimensions);
+        }
+        let geometry = TransformGeometry::new(source.dimensions(), self.options, self.margins)?;
+        RgbaRows::new(source, geometry, self.options.gamma)
+    }
+
+    /// Owned-source variant for asynchronous state machines. RGB/gray sources
+    /// are expanded one row at a time, never into another full RGBA canvas.
+    pub fn rgba_rows_owned(
+        &self, source: std::sync::Arc<DynamicImage>,
+    ) -> Result<RgbaRows<'static>, ImageError> {
+        if self.dimensions != Some(source.dimensions()) {
+            return Err(ImageError::InvalidDimensions);
+        }
+        let geometry = TransformGeometry::new(source.dimensions(), self.options, self.margins)?;
+        RgbaRows::new_owned(source, geometry, self.options.gamma)
+    }
+
+    /// Conservative requested Rust storage for a transformed-row iterator,
+    /// excluding its source, codec buffers, and allocator/runtime overhead.
+    /// This performs no allocation and may be used for memory admission.
+    pub fn row_memory_bytes(&self) -> Result<u64, ImageError> {
+        let dimensions = self.dimensions.ok_or(ImageError::InvalidDimensions)?;
+        let geometry = TransformGeometry::new(dimensions, self.options, self.margins)?;
+        pixels::row_memory_bytes(geometry)
+    }
+
+    /// Converts ascending RGBA source rows without allocating a source canvas.
+    /// Crop/rotation require the replayable or retained-canvas APIs instead.
+    pub fn source_rows(&self, depth: RowDepth) -> Result<SourceRows, ImageError> {
+        let dimensions = self.dimensions.ok_or(ImageError::InvalidDimensions)?;
+        let geometry = TransformGeometry::new(dimensions, self.options, self.margins)?;
+        SourceRows::new(dimensions, geometry, depth, self.options.gamma)
+    }
+
+    /// Allocation-free bound for `source_rows`, excluding caller-owned input
+    /// rows, codec buffers, and allocator/runtime overhead.
+    pub fn source_row_memory_bytes(&self, depth: RowDepth) -> Result<u64, ImageError> {
+        let dimensions = self.dimensions.ok_or(ImageError::InvalidDimensions)?;
+        let geometry = TransformGeometry::new(dimensions, self.options, self.margins)?;
+        pixels::source_row_memory_bytes(dimensions, geometry, depth)
+    }
+}
+
+fn transform(source: DynamicImage, options: ImageOptions) -> Result<(DynamicImage, bool), ImageError> {
+    let margins = frame_margins(&source, options);
+    transform_with_margins(source, options, margins)
+}
+
+fn frame_margins(source: &DynamicImage, options: ImageOptions) -> Option<Margins> {
+    if options.auto_margin_limit_h > 0 || options.auto_margin_limit_v > 0 {
+        plain_margin(source, options)
     } else {
         None
-    };
-    let margins = margins.map(|mut margins| {
-        adjust_margin_for_display(
-            &mut margins,
-            source_width,
-            source_height,
-            options.display_width,
-            options.display_height,
-        );
-        margins
-    });
-    let has_margins = margins.is_some();
-    let (mut image, width, height) = if let Some(margins) = margins {
-        let width = source_width.saturating_sub(margins.left.saturating_add(margins.right));
-        let height = source_height.saturating_sub(margins.top.saturating_add(margins.bottom));
-        if width == 0 || height == 0 {
-            (source, source_width, source_height)
-        } else {
-            (
-                source.crop_imm(margins.left, margins.top, width, height),
-                width,
-                height,
-            )
-        }
-    } else {
-        (source, source_width, source_height)
-    };
+    }
+}
 
-    let mut scale = 1.0_f64;
-    if options.max_width > 0 {
-        scale = scale.min(options.max_width as f64 / width as f64);
-    }
-    if options.max_height > 0 {
-        scale = scale.min(options.max_height as f64 / height as f64);
-    }
-    if !scale.is_finite() || scale <= 0.0 {
-        return Err(ImageError::InvalidDimensions);
-    }
-    if scale >= 1.0 && !has_margins && options.rotate == 0 && options.gamma.is_none() {
-        return Ok(data.to_vec());
-    }
-    if options.rotate == 90 {
-        image = image::DynamicImage::ImageRgba8(imageops::rotate90(&image));
-    } else if options.rotate == -90 {
-        image = image::DynamicImage::ImageRgba8(imageops::rotate270(&image));
-    }
-    if scale < 1.0 {
-        let scaled_width = ((width as f64 * scale) + 0.5).floor().max(1.0) as u32;
-        let scaled_height = ((height as f64 * scale) + 0.5).floor().max(1.0) as u32;
-        let (scaled_width, scaled_height) = if options.rotate != 0 {
-            (scaled_height, scaled_width)
-        } else {
-            (scaled_width, scaled_height)
+#[derive(Clone, Copy)]
+struct TransformGeometry {
+    left: u32,
+    top: u32,
+    width: u32,
+    height: u32,
+    rotate: i32,
+    output_width: u32,
+    output_height: u32,
+}
+
+impl TransformGeometry {
+    fn new(dimensions: (u32, u32), options: ImageOptions, margins: Option<Margins>) -> Result<Self, ImageError> {
+        let (source_width, source_height) = dimensions;
+        if source_width == 0 || source_height == 0 {
+            return Err(ImageError::InvalidDimensions);
+        }
+        let mut geometry = Self {
+            left: 0, top: 0, width: source_width, height: source_height,
+            rotate: options.rotate, output_width: source_width, output_height: source_height,
         };
-        image = image.resize_exact(scaled_width, scaled_height, FilterType::CatmullRom);
+        if let Some(mut margins) = margins {
+            adjust_margin_for_display(&mut margins, source_width, source_height,
+                options.display_width, options.display_height);
+            let width = source_width.saturating_sub(margins.left.saturating_add(margins.right));
+            let height = source_height.saturating_sub(margins.top.saturating_add(margins.bottom));
+            if width != 0 && height != 0 {
+                geometry.left = margins.left;
+                geometry.top = margins.top;
+                geometry.width = width;
+                geometry.height = height;
+            }
+        }
+        let mut scale = 1.0_f64;
+        if options.max_width > 0 {
+            scale = scale.min(options.max_width as f64 / geometry.width as f64);
+        }
+        if options.max_height > 0 {
+            scale = scale.min(options.max_height as f64 / geometry.height as f64);
+        }
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(ImageError::InvalidDimensions);
+        }
+        geometry.output_width = ((geometry.width as f64 * scale) + 0.5).floor().max(1.0) as u32;
+        geometry.output_height = ((geometry.height as f64 * scale) + 0.5).floor().max(1.0) as u32;
+        if options.rotate == 90 || options.rotate == -90 {
+            std::mem::swap(&mut geometry.output_width, &mut geometry.output_height);
+        }
+        Ok(geometry)
     }
+
+    fn rotated_dimensions(self) -> (u32, u32) {
+        if self.rotate == 90 || self.rotate == -90 {
+            (self.height, self.width)
+        } else {
+            (self.width, self.height)
+        }
+    }
+
+    fn source_coordinates(self, x: u32, y: u32) -> (u32, u32) {
+        let (x, y) = match self.rotate {
+            90 => (y, self.height - 1 - x),
+            -90 => (self.width - 1 - y, x),
+            _ => (x, y),
+        };
+        (x + self.left, y + self.top)
+    }
+}
+
+fn transform_with_margins(
+    source: DynamicImage,
+    options: ImageOptions,
+    margins: Option<Margins>,
+) -> Result<(DynamicImage, bool), ImageError> {
+    let dimensions = source.dimensions();
+    let geometry = TransformGeometry::new(dimensions, options, margins)?;
+    let changed = geometry.left != 0 || geometry.top != 0
+        || (geometry.width, geometry.height) != dimensions || geometry.rotate != 0
+        || (geometry.output_width, geometry.output_height) != dimensions || options.gamma.is_some();
+    if !changed {
+        return Ok((source, false));
+    }
+    let mut output = pixels::owned(source, geometry)?;
     if let Some(gamma) = options.gamma {
-        apply_gamma(&mut image, gamma);
+        apply_gamma(&mut output, gamma)?;
     }
-    encode(&image, format, options.jpeg_quality)
+    Ok((output, true))
 }
 
 fn encode(
@@ -257,35 +663,89 @@ fn encode(
     format: ImageFormat,
     jpeg_quality: u8,
 ) -> Result<Vec<u8>, ImageError> {
-    let mut output = Cursor::new(Vec::new());
     if format == ImageFormat::Jpeg {
-        let rgb = image.to_rgb8();
-        JpegEncoder::new_with_quality(&mut output, jpeg_quality)
-            .write_image(
-                rgb.as_raw(),
-                rgb.width(),
-                rgb.height(),
-                ExtendedColorType::Rgb8,
-            )
-            .map_err(|error| ImageError::Encode(error.to_string()))?;
-    } else {
-        image
-            .write_to(&mut output, format)
-            .map_err(|error| ImageError::Encode(error.to_string()))?;
+        return encode_jpeg(image, jpeg_quality);
     }
+    let mut output = Cursor::new(Vec::new());
+    image
+        .write_to(&mut output, format)
+        .map_err(|error| ImageError::Encode(error.to_string()))?;
     Ok(output.into_inner())
 }
 
-fn apply_gamma(image: &mut DynamicImage, gamma: f32) {
+/// JPEG encoding with chroma subsampling (4:2:0 below quality 90, by the
+/// encoder's default), grayscale kept single-channel. jpeg-encoder produces
+/// notably smaller files than the image crate's 4:2:2 encoder for
+/// illustrations at the same quality.
+fn encode_jpeg(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, ImageError> {
+    use jpeg_encoder::{ColorType, Encoder};
+    let (data, width, height, color_type) = if matches!(
+        image.color(),
+        image::ColorType::L8 | image::ColorType::La8 | image::ColorType::L16 | image::ColorType::La16
+    ) {
+        let gray = image.to_luma8();
+        (gray.into_raw(), image.width(), image.height(), ColorType::Luma)
+    } else {
+        let rgb = image.to_rgb8();
+        (rgb.into_raw(), image.width(), image.height(), ColorType::Rgb)
+    };
+    let width = u16::try_from(width).map_err(|_| ImageError::InvalidDimensions)?;
+    let height = u16::try_from(height).map_err(|_| ImageError::InvalidDimensions)?;
+    let mut output = Vec::new();
+    Encoder::new(&mut output, quality)
+        .encode(&data, width, height, color_type)
+        .map_err(|error| ImageError::Encode(error.to_string()))?;
+    Ok(output)
+}
+
+fn apply_gamma(image: &mut DynamicImage, gamma: f32) -> Result<(), ImageError> {
     let exponent = 1.0 / gamma;
-    let mut rgba = image.to_rgba8();
-    for pixel in rgba.pixels_mut() {
-        for channel in &mut pixel.0[..3] {
-            let value = f32::from(*channel) / 255.0;
-            *channel = (255.0 * value.powf(exponent)).round().clamp(0.0, 255.0) as u8;
-        }
+    let mut table = [0u8; 256];
+    for (value, mapped) in table.iter_mut().enumerate() {
+        *mapped = (255.0 * (value as f32 / 255.0).powf(exponent)).round().clamp(0.0, 255.0) as u8;
     }
-    *image = DynamicImage::ImageRgba8(rgba);
+    macro_rules! gamma8 {
+        ($buffer:expr, $colors:expr) => {
+            for pixel in $buffer.pixels_mut() {
+                for channel in &mut pixel.channels_mut()[..$colors] {
+                    *channel = table[usize::from(*channel)];
+                }
+            }
+        };
+    }
+    macro_rules! gamma16 {
+        ($buffer:expr, $colors:expr) => {
+            for pixel in $buffer.pixels_mut() {
+                for channel in &mut pixel.channels_mut()[..$colors] {
+                    *channel = (65535.0 * (f32::from(*channel) / 65535.0).powf(exponent))
+                        .round().clamp(0.0, 65535.0) as u16;
+                }
+            }
+        };
+    }
+    macro_rules! gamma_float {
+        ($buffer:expr) => {
+            for pixel in $buffer.pixels_mut() {
+                for channel in &mut pixel.channels_mut()[..3] {
+                    *channel = (*channel).clamp(0.0, 1.0).powf(exponent);
+                }
+            }
+        };
+    }
+    match image {
+        DynamicImage::ImageLuma8(buffer) => gamma8!(buffer, 1),
+        DynamicImage::ImageLumaA8(buffer) => gamma8!(buffer, 1),
+        DynamicImage::ImageRgb8(buffer) => gamma8!(buffer, 3),
+        DynamicImage::ImageRgba8(buffer) => gamma8!(buffer, 3),
+        DynamicImage::ImageLuma16(buffer) => gamma16!(buffer, 1),
+        DynamicImage::ImageLumaA16(buffer) => gamma16!(buffer, 1),
+        DynamicImage::ImageRgb16(buffer) => gamma16!(buffer, 3),
+        DynamicImage::ImageRgba16(buffer) => gamma16!(buffer, 3),
+        DynamicImage::ImageRgb32F(buffer) => gamma_float!(buffer),
+        DynamicImage::ImageRgba32F(buffer) => gamma_float!(buffer),
+        other => return Err(ImageError::UnsupportedFormat(format!("pixel format {:?}", other.color()))),
+    }
+    Ok(())
 }
 
 fn plain_margin(image: &DynamicImage, options: ImageOptions) -> Option<Margins> {
@@ -821,6 +1281,122 @@ mod tests {
             .write_to(&mut bytes, ImageFormat::Png)
             .unwrap();
         bytes.into_inner()
+    }
+
+    fn jpeg(width: u32, height: u32, fill: [u8; 3]) -> Vec<u8> {
+        let image = image::RgbImage::from_pixel(width, height, image::Rgb(fill));
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(image)
+            .write_to(&mut bytes, ImageFormat::Jpeg)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    fn compression_ini() -> IniSettings {
+        IniSettings::parse("ImageCompress=1\nJpegQuality=80\n").unwrap()
+    }
+
+    #[test]
+    fn converts_opaque_rgba_png_to_jpeg_when_compressing() {
+        // AI 生成挿絵の典型: RGBA だがアルファは全て 255
+        let source = png(64, 48, [120, 200, 80, 255]);
+        let ini = compression_ini();
+        assert!(compresses_to_jpeg(&source, "image/png", true));
+        let output = process(&source, "image/png", &ini, false, 0).unwrap();
+        assert!(output.starts_with(&[0xff, 0xd8]), "output should be JPEG");
+        assert_eq!(image::guess_format(&output).unwrap(), ImageFormat::Jpeg);
+        assert_eq!(dimensions(&output, "image/jpeg"), Some((64, 48)));
+    }
+
+    #[test]
+    fn keeps_transparent_png_as_png_when_compressing() {
+        let source = png(64, 48, [120, 200, 80, 200]);
+        let ini = compression_ini();
+        assert!(!compresses_to_jpeg(&source, "image/png", true));
+        let output = process(&source, "image/png", &ini, false, 0).unwrap();
+        assert_eq!(output, source, "透過 PNG はバイト列を保持する");
+    }
+
+    #[test]
+    fn keeps_opaque_png_untouched_without_compression() {
+        let source = png(64, 48, [120, 200, 80, 255]);
+        let ini = IniSettings::parse("JpegQuality=80\n").unwrap();
+        assert!(!compresses_to_jpeg(&source, "image/png", false));
+        let output = process(&source, "image/png", &ini, false, 0).unwrap();
+        assert_eq!(output, source);
+    }
+
+    #[test]
+    fn resized_opaque_png_becomes_jpeg_when_compressing() {
+        // リサイズで必ず再エンコードされる経路でも形式変換が効く
+        let source = png(700, 750, [200, 120, 60, 255]);
+        let ini =
+            IniSettings::parse("ImageCompress=1\nResizeW=1\nResizeNumW=600\nResizeH=1\nResizeNumH=800\n").unwrap();
+        let output = process(&source, "image/png", &ini, false, 0).unwrap();
+        assert!(output.starts_with(&[0xff, 0xd8]), "output should be JPEG");
+        // 700x750 → 600x800 枠: scale = min(600/700, 800/750) で 600x643
+        assert_eq!(dimensions(&output, "image/jpeg"), Some((600, 643)));
+    }
+
+    fn noise_jpeg(width: u32, height: u32, quality: u8) -> Vec<u8> {
+        use image::codecs::jpeg::JpegEncoder;
+        use image::ImageEncoder;
+        // 高周波ノイズは品質でバイト数が明確に変わる (平坦画像だとどの品質でも
+        // 小さくなりすぎて比較が不安定になる)
+        let mut rgb = image::RgbImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                let value = ((x * 31 + y * 17 + x * y) % 256) as u8;
+                rgb.put_pixel(x, y, image::Rgb([value, 255 - value, x as u8]));
+            }
+        }
+        let mut bytes = Vec::new();
+        JpegEncoder::new_with_quality(&mut bytes, quality)
+            .write_image(rgb.as_raw(), width, height, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn recompresses_jpeg_only_when_smaller() {
+        let ini = compression_ini();
+        // 品質 30 のノイズ JPEG を品質 80 で再圧縮すると係数が増えて大きくなる
+        // ので元を保持する
+        let jpeg30 = noise_jpeg(64, 48, 30);
+        let output = process(&jpeg30, "image/jpeg", &ini, false, 0).unwrap();
+        assert_eq!(output, jpeg30, "小さくならない再圧縮は採用しない");
+        // 品質 100 の JPEG は品質 80 で小さくなるので採用される
+        let jpeg100 = noise_jpeg(64, 48, 100);
+        let output = process(&jpeg100, "image/jpeg", &ini, false, 0).unwrap();
+        assert!(
+            output.len() < jpeg100.len(),
+            "高品質 JPEG は小さくなるので採用: {} vs {}",
+            output.len(),
+            jpeg100.len()
+        );
+    }
+
+    #[test]
+    fn probe_reports_opacity_and_animation() {
+        let opaque = png(8, 6, [0, 0, 0, 255]);
+        let transparent = png(8, 6, [0, 0, 0, 128]);
+        let probed = probe(&opaque, "image/png").unwrap();
+        assert!(probed.opaque);
+        assert!(!probed.animated);
+        assert_eq!((probed.width, probed.height), (8, 6));
+        assert!(!probe(&transparent, "image/png").unwrap().opaque);
+        assert!(probe(&jpeg(8, 6, [1, 2, 3]), "image/jpeg").unwrap().opaque);
+    }
+
+    #[test]
+    fn gif_is_never_converted() {
+        // GIF はパレット線画の JPEG 劣化が大きいので変換対象外
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(8, 6, image::Rgba([0, 0, 0, 255])))
+            .write_to(&mut bytes, ImageFormat::Gif)
+            .unwrap();
+        let source = bytes.into_inner();
+        assert!(!compresses_to_jpeg(&source, "image/gif", true));
     }
 
     #[test]

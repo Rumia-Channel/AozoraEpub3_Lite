@@ -822,3 +822,40 @@ git log --oneline --decorate -8
 8. `develop` 上でレビュー・コミットする。`master` への merge / push はユーザーの明示依頼と十分な検証後のみ
 
 Web小説取得、HTTP / HTTPS、RAR、GUIを調査・実装対象に戻してはならない。
+
+## 2026-11-29: 画像圧縮 (ImageCompress) の追加 (v0.1.7)
+
+AI 生成挿絵など巨大 PNG を含む入力の EPUB 容量を削るため、画像圧縮機能を追加した。
+Java 版に存在しない Lite 独自の機能で、既定 OFF のため既存の byte 一致パリティには影響しない。
+
+- INI `ImageCompress=1` または CLI `--compress` で有効化 (`--no-compress` は INI 優先の無効化)。
+- 透過を含まない静止画の PNG / BMP / WebP は JPEG に変換する。判定は
+  `image::compresses_to_jpeg` / `image::probe` で、収集時 (`collect_assets` の
+  `compress` 引数) に拡張子と media type を `.jpg` / `image/jpeg` に切り替える。
+  `image::process` はマジックナンバーで入力形式を検出するため、変換後の
+  media type で呼んでも正しくデコードする。
+- 透過 PNG・GIF・アニメーション (APNG / animated WebP) は形式を変えない
+  (アニメーション判定は PNG `acTL` / WebP VP8X フラグのチャンク走査。
+  GIF は常にアニメーション扱いだが変換対象外なので影響しない)。
+- JPEG 入力は再圧縮し、元より小さい場合だけ採用する (keep-if-smaller ガード)。
+  ピクセル変換 (リサイズ等) が入った場合は再エンコードが必須なのでガードしない。
+- JPEG エンコーダを `image` crate 内蔵 (4:2:2 固定) から pure Rust の
+  `jpeg-encoder` crate に差し替え。q90 未満で 4:2:0 サブサンプリングになり
+  同品質で 15〜25% 小さい。グレースケールは Luma 単一チャンネルで書く。
+  この差し替えは圧縮 OFF 時のリサイズ出力にも効く (元々 Java とは byte 非一致
+  の領域なのでパリティの退行ではない)。
+- CLI `--jpeg-quality <1-100>` (`JpegQuality`)、`--max-width/--max-height <px>`
+  (`ResizeW/H` + `ResizeNumW/H`、表紙は `CoverW/H` にも適用) を追加。
+  CLI フラグは外部 INI に優先する (`IniSettings::set` / `apply_cli_image_overrides`)。
+- リサイズは従来通り `min(maxW/w, maxH/h)` でアスペクト比保持・縮小のみ。
+  700x750 を 600x800 枠に合わせると 600x643 になる (四捨五入)。
+- 画像のみ EPUB (CBZ 等) 経路でも同じ変換が効く。表紙は CoverW/H 既定 0
+  (無制限) なので、リサイズを表紙に効かせたい場合は `--max-width/--max-height`
+  を使うこと。
+- 不透明判定: PNG は IHDR カラータイプ + tRNS チャンクでヘッダのみで判断し、
+  アルファ付きカラータイプ (4/6) は 1 回だけデコードしてスキャンする
+  (AI 生成物は RGBA だが全て不透明のことが多い)。デコード不能は透過あり扱い
+  (変換しない安全側)。
+- 検証: 単体テスト 8 件追加 (image.rs 7 件、pipeline 1 件) + CLI parse 2 件。
+  E2E で 1600x2400/10.6MB のノイズ PNG が 965x1448/295KB の JPEG になり、
+  manifest・XHTML 参照・表紙パスが全て `.jpg` で一致することを確認。

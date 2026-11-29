@@ -207,6 +207,12 @@ impl IniSettings {
         }
     }
 
+    /// Inserts or replaces a key, used by the CLI to let explicit flags win
+    /// over values loaded from an external INI.
+    pub fn set(&mut self, key: &str, value: impl Into<String>) {
+        self.values.insert(key.to_owned(), value.into());
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.values
             .iter()
