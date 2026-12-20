@@ -922,3 +922,30 @@ v0.2.0 以降の修正をまとめたパッチリリース。`Cargo.toml` / `Car
 - `master` のマージコミットに注釈付きタグ `v0.2.1` を付け、`develop` / `master` /
   タグを `origin` へ push。タグ push で Release ワークフローが起動し、6 環境の
   ビルド、Windows バイナリの署名、GitHub Release の作成とアセット添付を行う。
+
+### リリース結果 (2026-12-20)
+
+- リリースコミット: `9e7f27a` (develop)。`master` のマージコミットは `6e9a782`
+  (`Merge branch 'develop' into master (v0.2.1)`)。
+- 注釈付きタグ `v0.2.1` (tag object `fbfe89e`) は `6e9a782` を指す。
+  `origin/develop` = `9e7f27a`、`origin/master` = `6e9a782`、`refs/tags/v0.2.1`
+  を push 済み。
+- GitHub Actions Release ワークフロー run `50624540788` は success。
+  Validate release tag / Build 6 環境 (win/mac/linux × x64/arm64) /
+  Sign Windows binaries / Create GitHub Release の全ジョブが成功した。
+- GitHub Release: https://github.com/Rumia-Channel/AozoraEpub3_Lite/releases/tag/v0.2.1
+  (2026-12-20T12:28:06Z 公開、Latest、非ドラフト・非プレリリース、target `master`)。
+  添付アセットは 6 件:
+  `AozoraEpub3_Lite_0.2.1_{linux, mac, win}_{x64, arm64}.zip`
+  (linux_x64 2,174,535 / linux_arm64 2,149,931 / mac_x64 2,073,892 /
+  mac_arm64 2,059,097 / win_x64 1,953,545 / win_arm64 1,888,240 bytes)。
+- リリースノートは自動生成の Compare のみから日本語の変更点・検証内容へ
+  `gh release edit v0.2.1 --notes-file ...` で差し替え済み。
+- 公開アセットの検証: `win_x64.zip` をダウンロードし SHA-256
+  `277672688b3090c48d153a5687cd2a1fb8808e8191e87f7276836fe67b2d2b47` が
+  Release の digest と一致。展開した `AozoraEpub3_Lite.exe` の Authenticode 署名は
+  `Valid` (CN=Open Source Developer Kichinosuke Kubota)。同 exe で
+  `tests/fixtures/test_ruby.txt` を変換して exit 0・EPUB 35,694 bytes を確認。
+  他 5 アセットはワークフローでビルド・添付成功を確認 (ローカル実行は未実施)。
+- 補足: Release とは別の Platform portability (run `50624535741`、develop push) は
+  既存の `cargo fmt --all -- --check` 差分で failure。clippy・テスト・ビルドは成功。
