@@ -883,6 +883,23 @@ narou.rs v0.7.3 (Lite v0.2.0 同梱) で生成した EPUB が Send to Kindle に
   `numeric_image_ids_are_reserved_before_fallback_and_non_image_assets` を追加。
 - 検証: `cargo test --all` 238 passed / 1 ignored、
   `cargo build --all-targets --all-features` 成功。
-  `cargo clippy --all-targets --all-features -- -D warnings` は変更前からある
-  別ファイル (`image_animation.rs` / `image_pixels.rs` / `pipeline.rs` /
-  `text.rs`) の rustc 1.100 向け新 lint で失敗するが、変更ファイルに警告は無い。
+
+## 2026-12-20: rustc / clippy 1.100 の警告を解消
+
+`cargo clippy --all-targets --all-features -- -D warnings` を警告 0 で通るように
+した。挙動は変えず、新しい標準 API・記法への置き換えのみ。
+
+- `src/image_animation.rs`: `bytes.len() % 2 != 0` → `!bytes.len().is_multiple_of(2)`
+  (`clippy::manual_is_multiple_of`)
+- `src/image_pixels.rs`: `chunks_exact_mut(4)` → `as_chunks_mut::<4>()`、
+  テストの `chunks_exact(N)` → `as_chunks::<N>()` (`clippy::chunks_exact_to_as_chunks`)
+- `src/pipeline.rs`: `while let Some(x) = iter.next()` → `for x in iter.by_ref()`
+  (`clippy::while_let_on_iterator`)
+- `src/text.rs`: 既に `&[bool]` の `no_br_flags` への不要な `&` を削除
+  (`clippy::needless_borrow`)
+- `tests/streaming.rs`: `AozoraConfig::default()` 直後のフィールド代入を
+  構造体更新記法に (`clippy::field_reassign_with_default`)
+
+検証: `cargo clippy --all-targets --all-features -- -D warnings` 成功 (警告 0)。
+`cargo test --all` 238 passed / 1 ignored、
+`cargo test --no-default-features --test cli_config --test streaming` 成功。
