@@ -13,7 +13,7 @@ fn writes_epub3_layout_with_uncompressed_mimetype_first() {
         .into_inner();
 
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
-    assert_eq!(archive.by_index(0).unwrap().name(), "mimetype");
+    assert_eq!(archive.by_index(0).unwrap().name().unwrap(), "mimetype");
     assert_eq!(
         archive.by_index(0).unwrap().compression(),
         CompressionMethod::Stored
@@ -268,7 +268,11 @@ fn links_and_writes_extra_stylesheets_and_fonts() {
         "<p><span class=\"dakuten\">え\u{3099}</span></p>",
     )
     .with_assets([
-        EpubAsset::new("style/vertical_font.css", "text/css", css.as_bytes().to_vec()),
+        EpubAsset::new(
+            "style/vertical_font.css",
+            "text/css",
+            css.as_bytes().to_vec(),
+        ),
         EpubAsset::new(
             "fonts/DMincho.ttf",
             "application/font-sfnt",
@@ -391,7 +395,10 @@ fn writes_cover_document_and_cover_manifest_property() {
     assert!(package.contains("<itemref linear=\"yes\" idref=\"cover-page\""));
 
     // manifest の href は実在する ZIP エントリでなければならない。
-    let names = archive.file_names().map(str::to_owned).collect::<Vec<_>>();
+    let names = archive
+        .file_names()
+        .map(|name| name.unwrap().into_owned())
+        .collect::<Vec<_>>();
     for href in manifest_hrefs(&package) {
         assert!(
             names.iter().any(|name| *name == format!("item/{href}")),
@@ -778,7 +785,17 @@ fn stream_writer_matches_the_buffered_writer() {
 
     let mut archive = ZipArchive::new(Cursor::new(actual)).unwrap();
     let archive_names: Vec<String> = (0..archive.len())
-        .map(|index| archive.by_index(index).unwrap().name().to_string())
+        .map(|index| {
+            archive
+                .by_index(index)
+                .unwrap()
+                .name()
+                .unwrap()
+                .into_owned()
+        })
         .collect();
-    assert_eq!(plan, archive_names, "計画の順序が ZIP のエントリ順と一致する");
+    assert_eq!(
+        plan, archive_names,
+        "計画の順序が ZIP のエントリ順と一致する"
+    );
 }

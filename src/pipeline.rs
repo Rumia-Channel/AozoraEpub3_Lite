@@ -25,11 +25,11 @@
 //! (`-c` オプション) と、`AozoraConfig::cover_page` / `cover_page_toc`
 //! (`CoverPage` / `CoverPageToc` INI) の組み合わせで行う。
 
+use crate::config::GaijiFont;
 use crate::{
     AozoraConfig, BookMeta, ChapterRecord, EpubAsset, EpubMetadata, Input, TextEntry,
     apply_alt_upright, escape_html, image_reference_occurrences, inline_to_xhtml,
 };
-use crate::config::GaijiFont;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs;
@@ -50,7 +50,9 @@ pub fn append_gaiji_assets(
         assets,
         config,
         sections.iter().map(String::as_str).chain(
-            [Some(title_markup), creator_markup, title_page_markup].into_iter().flatten(),
+            [Some(title_markup), creator_markup, title_page_markup]
+                .into_iter()
+                .flatten(),
         ),
     )
 }
@@ -72,7 +74,10 @@ pub(crate) fn append_gaiji_from_markup<'a>(
             let Some(file_name) = font.file_name() else {
                 continue;
             };
-            if assets.iter().any(|asset| asset.path.strip_prefix("gaiji/") == Some(file_name)) {
+            if assets
+                .iter()
+                .any(|asset| asset.path.strip_prefix("gaiji/") == Some(file_name))
+            {
                 continue;
             }
             let data = match font {
@@ -288,9 +293,7 @@ impl AssetPlan<'_> {
     /// Resolves the next unique body image, then any explicit cover, without
     /// reading image data. Commit each request with [`Self::provide_dimensions`]
     /// before advancing. `None` marks the plan complete.
-    pub fn next_request(
-        &mut self,
-    ) -> Result<Option<AssetMetadataRequest<'_>>, Box<dyn Error>> {
+    pub fn next_request(&mut self) -> Result<Option<AssetMetadataRequest<'_>>, Box<dyn Error>> {
         if self.pending.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -352,9 +355,7 @@ impl AssetPlan<'_> {
     }
 
     /// Returns the assets only after [`Self::next_request`] has yielded `None`.
-    pub fn complete(
-        self,
-    ) -> Result<(Vec<CollectedAsset>, Option<String>), Box<dyn Error>> {
+    pub fn complete(self) -> Result<(Vec<CollectedAsset>, Option<String>), Box<dyn Error>> {
         if !matches!(self.phase, AssetPlanPhase::Complete) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -394,7 +395,9 @@ impl AssetPlan<'_> {
             // 経由、素の TXT 入力では入力ファイルの隣のファイルシステム経由。
             let from_input = self.input.is_archive() || self.input.has_source();
             let original_available = if from_input {
-                self.input.resolve_image_path(self.entry, &reference).is_some()
+                self.input
+                    .resolve_image_path(self.entry, &reference)
+                    .is_some()
             } else {
                 self.base.join(reference.replace('\\', "/")).is_file()
             };
@@ -426,7 +429,11 @@ impl AssetPlan<'_> {
                     format!("unsupported image type: {reference}"),
                 )
             })?;
-            let output_name = format!("{:04}.{}", self.image_index, extension.replace("jpeg", "jpg"));
+            let output_name = format!(
+                "{:04}.{}",
+                self.image_index,
+                extension.replace("jpeg", "jpg")
+            );
             let epub_path = format!("image/{output_name}");
             self.pending = Some(if from_input {
                 AssetOrigin::Input
@@ -577,11 +584,17 @@ pub fn collect_assets(
     }
     // 表紙の EPUB パスを指すインデックスを変更名の前に確保する
     // (`cover` は変換で拡張子が変わると古いパスを指したままになる)。
-    let cover_index = cover
-        .as_deref()
-        .and_then(|cover_path| assets.iter().position(|asset| asset.asset.path == cover_path));
+    let cover_index = cover.as_deref().and_then(|cover_path| {
+        assets
+            .iter()
+            .position(|asset| asset.asset.path == cover_path)
+    });
     for asset in &mut assets {
-        if jpeg_conversions.get(&asset.source).copied().unwrap_or(false) {
+        if jpeg_conversions
+            .get(&asset.source)
+            .copied()
+            .unwrap_or(false)
+        {
             let jpeg_name = asset
                 .resolved
                 .rsplit_once('.')

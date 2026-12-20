@@ -1,6 +1,6 @@
 [package]
 name = "aozora_epub3_lite"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "Aozora Bunko text to EPUB 3 converter (Rust lightweight port of AozoraEpub3)"
@@ -17,7 +17,7 @@ default = ["embedded-gaiji"]
 embedded-gaiji = []
 
 [dependencies]
-zip = { version = "6.0", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 encoding_rs = "0.8"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 md5 = "0.8"

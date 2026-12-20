@@ -8,12 +8,15 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_AUDIT_VERSION: "0.22.1"
+
 jobs:
   native:
     name: Native check and tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -24,11 +27,20 @@ jobs:
       - run: cargo test --no-default-features --test cli_config --test streaming
       - run: cargo clippy --all-targets --all-features -- -D warnings
 
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
+      - run: cargo audit --deny warnings
+
   wasm:
     name: Wasm check (Workers)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
