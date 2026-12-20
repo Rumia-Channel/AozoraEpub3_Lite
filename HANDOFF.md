@@ -903,3 +903,22 @@ narou.rs v0.7.3 (Lite v0.2.0 同梱) で生成した EPUB が Send to Kindle に
 検証: `cargo clippy --all-targets --all-features -- -D warnings` 成功 (警告 0)。
 `cargo test --all` 238 passed / 1 ignored、
 `cargo test --no-default-features --test cli_config --test streaming` 成功。
+
+## 2026-12-20: v0.2.1 リリース
+
+v0.2.0 以降の修正をまとめたパッチリリース。`Cargo.toml` / `Cargo.lock` の
+バージョンを 0.2.1 に更新した。
+
+### 変更点
+
+- manifest の ID 重複を修正 (issue #3)。数値名の画像は `imgNNNN`、CSS・フォント
+  など非画像資産は `assetNNNN` に分離し、欠番のある画像番号との衝突を解消した。
+- rustc / clippy 1.100 の警告を解消 (`cargo clippy --all-targets --all-features -- -D warnings`
+  が警告 0)。挙動の変更は無い。
+
+### リリース手順
+
+- `develop` にリリースコミットを作成し、`master` へ `--no-ff` でマージ。
+- `master` のマージコミットに注釈付きタグ `v0.2.1` を付け、`develop` / `master` /
+  タグを `origin` へ push。タグ push で Release ワークフローが起動し、6 環境の
+  ビルド、Windows バイナリの署名、GitHub Release の作成とアセット添付を行う。
