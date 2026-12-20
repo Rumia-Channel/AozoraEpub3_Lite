@@ -1,6 +1,6 @@
 # AozoraEpub3_Lite 引継ぎメモ
 
-更新日: 2026-09-25
+更新日: 2026-12-20
 作業ディレクトリ: `C:/Users/rumia/Desktop/APP/Rust/AozoraEpub3_Lite`
 作業ブランチ: `develop`
 
@@ -859,3 +859,66 @@ Java 版に存在しない Lite 独自の機能で、既定 OFF のため既存�
 - 検証: 単体テスト 8 件追加 (image.rs 7 件、pipeline 1 件) + CLI parse 2 件。
   E2E で 1600x2400/10.6MB のノイズ PNG が 965x1448/295KB の JPEG になり、
   manifest・XHTML 参照・表紙パスが全て `.jpg` で一致することを確認。
+
+## 2026-12-20: manifest の ID 重複を修正 (issue #3)
+
+narou.rs v0.7.3 (Lite v0.2.0 同梱) で生成した EPUB が Send to Kindle に
+取り込めなかった件。`item/standard.opf` の manifest で `image/0033.jpg` と
+`style/vertical_font.css` が同じ `id="img0033"` を持っていた。
+
+- 原因: `src/epub_render.rs` の `asset_manifest_id` が、数値名の画像だけでなく
+  数値でないファイル名の資産にも並び順 (`index + 1`) の `imgNNNN` を振っていた。
+  画像番号は欠番があり得る (`image/0033.jpg` が 32 番目の資産になる等) ため、
+  後続の呼び出し側資産 (CSS / フォント) や非数値名の画像が画像の番号と衝突した。
+- 修正: 数値名の画像 (`image/` または media type `image/*`) は従来どおり
+  `imgNNNN` を優先確保する。CSS・フォントなど非画像資産は `assetNNNN`
+  (並び順) に分離。数値名でない画像は従来の位置フォールバックを保つが、
+  数値名画像が使う番号と使用済み番号は飛ばす。数値幹が重複する画像は
+  `imgNNNN_2` のように一意化する。外字フォント `gaiji_N` は不変。
+- 数値名画像の `imgNNNN` (Java パリティ) と、単独の非数値名表紙の `img0001`
+  は維持。manifest の項目順・href・属性順は変えていない。
+- 回帰テスト: `tests/epub_structure.rs` に
+  `supplementary_assets_do_not_collide_with_numbered_image_manifest_ids`
+  (32 番目が `image/0033.jpg`、33 番目が `style/vertical_font.css` の再現) と
+  `numeric_image_ids_are_reserved_before_fallback_and_non_image_assets` を追加。
+- 検証: `cargo test --all` 238 passed / 1 ignored、
+  `cargo build --all-targets --all-features` 成功。
+
+## 2026-12-20: rustc / clippy 1.100 の警告を解消
+
+`cargo clippy --all-targets --all-features -- -D warnings` を警告 0 で通るように
+した。挙動は変えず、新しい標準 API・記法への置き換えのみ。
+
+- `src/image_animation.rs`: `bytes.len() % 2 != 0` → `!bytes.len().is_multiple_of(2)`
+  (`clippy::manual_is_multiple_of`)
+- `src/image_pixels.rs`: `chunks_exact_mut(4)` → `as_chunks_mut::<4>()`、
+  テストの `chunks_exact(N)` → `as_chunks::<N>()` (`clippy::chunks_exact_to_as_chunks`)
+- `src/pipeline.rs`: `while let Some(x) = iter.next()` → `for x in iter.by_ref()`
+  (`clippy::while_let_on_iterator`)
+- `src/text.rs`: 既に `&[bool]` の `no_br_flags` への不要な `&` を削除
+  (`clippy::needless_borrow`)
+- `tests/streaming.rs`: `AozoraConfig::default()` 直後のフィールド代入を
+  構造体更新記法に (`clippy::field_reassign_with_default`)
+
+検証: `cargo clippy --all-targets --all-features -- -D warnings` 成功 (警告 0)。
+`cargo test --all` 238 passed / 1 ignored、
+`cargo test --no-default-features --test cli_config --test streaming` 成功。
+
+## 2026-12-20: v0.2.1 リリース
+
+v0.2.0 以降の修正をまとめたパッチリリース。`Cargo.toml` / `Cargo.lock` の
+バージョンを 0.2.1 に更新した。
+
+### 変更点
+
+- manifest の ID 重複を修正 (issue #3)。数値名の画像は `imgNNNN`、CSS・フォント
+  など非画像資産は `assetNNNN` に分離し、欠番のある画像番号との衝突を解消した。
+- rustc / clippy 1.100 の警告を解消 (`cargo clippy --all-targets --all-features -- -D warnings`
+  が警告 0)。挙動の変更は無い。
+
+### リリース手順
+
+- `develop` にリリースコミットを作成し、`master` へ `--no-ff` でマージ。
+- `master` のマージコミットに注釈付きタグ `v0.2.1` を付け、`develop` / `master` /
+  タグを `origin` へ push。タグ push で Release ワークフローが起動し、6 環境の
+  ビルド、Windows バイナリの署名、GitHub Release の作成とアセット添付を行う。

@@ -599,7 +599,7 @@ impl<'a> RgbaRows<'a> {
             }
         }
         if let Some(gamma) = &self.gamma {
-            for pixel in self.row.chunks_exact_mut(4) {
+            for pixel in self.row.as_chunks_mut::<4>().0 {
                 for channel in &mut pixel[..3] {
                     *channel = gamma[usize::from(*channel)];
                 }
@@ -718,7 +718,7 @@ mod tests {
             let plan = geometry(31, 19, width, height, 0);
             let mut rows = SourceRows::new((31, 19), plan, RowDepth::Eight, None).unwrap();
             let mut actual = Vec::new();
-            for row in source.as_raw().chunks_exact(31 * 4) {
+            for row in source.as_raw().as_chunks::<{ 31 * 4 }>().0 {
                 rows.push_rgba8(row).unwrap();
                 while let Some(row) = rows.next_row() {
                     actual.extend_from_slice(row);
@@ -737,10 +737,10 @@ mod tests {
         });
         let mut rows = SourceRows::new((14, 9), geometry(14, 9, 7, 5, 0), RowDepth::Sixteen, None).unwrap();
         let mut actual = Vec::new();
-        for row in source.as_raw().chunks_exact(14 * 4) {
+        for row in source.as_raw().as_chunks::<{ 14 * 4 }>().0 {
             rows.push_rgba16(row).unwrap();
             while let Some(row) = rows.next_row() {
-                actual.extend(row.chunks_exact(2).map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]])));
+                actual.extend(row.as_chunks::<2>().0.iter().map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]])));
             }
         }
         rows.finish().unwrap();

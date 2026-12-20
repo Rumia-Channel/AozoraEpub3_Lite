@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{Cursor, Read};
 
 use aozora_epub3_lite::{EpubAsset, EpubBook, EpubMetadata, IniSettings, StyleSettings};
@@ -420,6 +421,154 @@ fn manifest_hrefs(package: &str) -> Vec<String> {
             (!href.starts_with("http")).then(|| href.to_owned())
         })
         .collect()
+}
+
+/// `<manifest>` の `<item>` から `(id, href)` を文書順に取り出す。
+fn manifest_items(package: &str) -> Vec<(String, String)> {
+    let manifest = package
+        .split("<manifest>")
+        .nth(1)
+        .expect("manifest element")
+        .split("</manifest>")
+        .next()
+        .expect("manifest end");
+    manifest
+        .lines()
+        .filter_map(|line| {
+            let tag = line.trim();
+            tag.starts_with("<item ").then(|| {
+                let attribute = |name: &str| {
+                    let needle = format!(" {name}=\"");
+                    let start = tag.find(&needle).expect(name) + needle.len();
+                    let rest = &tag[start..];
+                    rest[..rest.find('"').expect("attribute end")].to_owned()
+                };
+                (attribute("id"), attribute("href"))
+            })
+        })
+        .collect()
+}
+
+fn assert_unique_manifest_ids(items: &[(String, String)]) {
+    let mut ids = HashSet::new();
+    for (id, href) in items {
+        assert!(
+            ids.insert(id.as_str()),
+            "duplicate manifest id {id} for {href}"
+        );
+    }
+}
+
+/// issue #3: narou.rs は画像の後ろに `style/vertical_font.css` とフォントを積む。
+/// 画像番号が欠番で並び順とずれていても、CSS やフォントが画像の `imgNNNN` を
+/// 奪ってはならない (manifest の id 重複は Send to Kindle に弾かれる)。
+#[test]
+fn supplementary_assets_do_not_collide_with_numbered_image_manifest_ids() {
+    let mut assets = (1..=31)
+        .map(|number| {
+            EpubAsset::new(
+                format!("image/{number:04}.jpg"),
+                "image/jpeg",
+                vec![0xff, 0xd8, 0xff],
+            )
+        })
+        .collect::<Vec<_>>();
+    // 0032 が欠番なので、この画像は 32 番目なのに `img0033` を名乗る。
+    // 続く CSS は 33 番目 (index + 1 = 33)。修正前はどちらも `img0033` だった。
+    assets.push(EpubAsset::new(
+        "image/0033.jpg",
+        "image/jpeg",
+        vec![0xff, 0xd8, 0xff],
+    ));
+    assets.push(EpubAsset::new(
+        "style/vertical_font.css",
+        "text/css",
+        b"body{}".to_vec(),
+    ));
+    assets.push(EpubAsset::new(
+        "fonts/DMincho.ttf",
+        "application/font-sfnt",
+        b"dummy-font".to_vec(),
+    ));
+    assets.push(EpubAsset::new(
+        "image/0034.jpg",
+        "image/jpeg",
+        vec![0xff, 0xd8, 0xff],
+    ));
+
+    let book = EpubBook::new(
+        EpubMetadata::new("重複", "urn:test:manifest-unique"),
+        "    <p><img src=\"../image/0033.jpg\" alt=\"\"/></p>\n",
+    )
+    .with_assets(assets);
+    let bytes = book.write_to(Cursor::new(Vec::new())).unwrap().into_inner();
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut package = String::new();
+    archive
+        .by_name("item/standard.opf")
+        .unwrap()
+        .read_to_string(&mut package)
+        .unwrap();
+
+    let items = manifest_items(&package);
+    assert_unique_manifest_ids(&items);
+    let id_for = |href: &str| {
+        items
+            .iter()
+            .find(|(_, item_href)| item_href == href)
+            .map(|(id, _)| id.as_str())
+            .unwrap_or_else(|| panic!("manifest item for {href} is missing: {items:?}"))
+    };
+    assert_eq!(id_for("image/0001.jpg"), "img0001");
+    assert_eq!(id_for("image/0031.jpg"), "img0031");
+    assert_eq!(id_for("image/0033.jpg"), "img0033");
+    assert_eq!(id_for("image/0034.jpg"), "img0034");
+    assert_eq!(id_for("style/vertical_font.css"), "asset0033");
+    assert_eq!(id_for("fonts/DMincho.ttf"), "asset0034");
+}
+
+#[test]
+fn numeric_image_ids_are_reserved_before_fallback_and_non_image_assets() {
+    let book = EpubBook::new(
+        EpubMetadata::new("優先", "urn:test:manifest-priority"),
+        "<p>本文</p>",
+    )
+    .with_assets([
+        // 非数値の画像名は従来どおり並び順のフォールバックを使うが、後続の
+        // 数値画像が使う `img0001` は空けておく。
+        EpubAsset::new("image/cover.jpg", "image/jpeg", vec![0xff, 0xd8, 0xff]),
+        EpubAsset::new("image/0001.jpg", "image/jpeg", vec![0xff, 0xd8, 0xff]),
+        EpubAsset::new("style/vertical_font.css", "text/css", b"body{}".to_vec()),
+        // ファイル名が数字でも画像でなければ `imgNNNN` を名乗らない。
+        EpubAsset::new("style/0004.css", "text/css", b"body{}".to_vec()),
+        EpubAsset::new("image/0004.png", "image/png", vec![0x89, b'P', b'N', b'G']),
+        // 数値の幹が同じ画像が複数あっても id は重複させない。
+        EpubAsset::new("image/1.png", "image/png", vec![0x89, b'P', b'N', b'G']),
+    ]);
+    let bytes = book.write_to(Cursor::new(Vec::new())).unwrap().into_inner();
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut package = String::new();
+    archive
+        .by_name("item/standard.opf")
+        .unwrap()
+        .read_to_string(&mut package)
+        .unwrap();
+
+    let items = manifest_items(&package);
+    assert_unique_manifest_ids(&items);
+    let id_for = |href: &str| {
+        items
+            .iter()
+            .find(|(_, item_href)| item_href == href)
+            .map(|(id, _)| id.as_str())
+            .unwrap_or_else(|| panic!("manifest item for {href} is missing: {items:?}"))
+    };
+    assert_eq!(id_for("image/0001.jpg"), "img0001");
+    assert_eq!(id_for("image/cover.jpg"), "img0002");
+    assert_eq!(id_for("style/vertical_font.css"), "asset0003");
+    assert_eq!(id_for("style/0004.css"), "asset0004");
+    assert_eq!(id_for("image/0004.png"), "img0004");
+    assert_eq!(id_for("image/1.png"), "img0001_2");
 }
 
 /// Java `text.vm` と同じく、INI のスタイル値が text.css に反映されること。
