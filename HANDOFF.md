@@ -980,4 +980,19 @@ v0.2.0 以降の修正をまとめたパッチリリース。`Cargo.toml` / `Car
 
 ### リリース結果
 
-- 記録はリリース後に追記する。
+- リリースコミット: `2da582c` (develop)。`master` のマージコミットは `3a6cb54`
+  (`Merge branch 'develop' into master (v0.2.2)`)。
+- 注釈付きタグ `v0.2.2` (tag object `f791cc7`) は `3a6cb54` を指す。
+  `origin/develop` = `2da582c`、`origin/master` = `3a6cb54`、`refs/tags/v0.2.2` を push 済み。
+- GitHub Actions Platform portability run `50638399435` (develop) は success。
+  Native check and tests / Dependency audit / Wasm check の全ジョブ成功、警告アノテーション 0 件。
+- GitHub Actions Release ワークフロー run `50638847383` は success。
+  Validate release tag / Dependency audit / Build 6 環境 / Sign Windows binaries /
+  Create GitHub Release の全ジョブが成功し、警告アノテーションはなかった。
+- GitHub Release: https://github.com/Rumia-Channel/AozoraEpub3_Lite/releases/tag/v0.2.2
+  (2026-12-20T14:48:09Z 公開、Latest、非ドラフト・非プレリリース、target `master`)。
+  添付アセットは 6 件: `AozoraEpub3_Lite_0.2.2_{linux, mac, win}_{x64, arm64}.zip`
+  (linux_arm64 2,122,821 / linux_x64 2,174,266 / mac_arm64 2,033,078 /
+  mac_x64 2,063,678 / win_arm64 1,868,576 / win_x64 1,930,106 bytes)。
+- 補足: macOS ARM64 ジョブには GitHub 基盤の capacity constraints による notice が
+  1 件出たが、警告ではない。
