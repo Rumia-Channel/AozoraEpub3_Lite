@@ -193,7 +193,7 @@ fn riff_chunk(output: &mut Vec<u8>, kind: &[u8; 4], bytes: &[u8]) -> Result<(), 
     output.extend_from_slice(kind);
     output.extend_from_slice(&length.to_le_bytes());
     output.extend_from_slice(bytes);
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         output.push(0);
     }
     Ok(())

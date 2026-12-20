@@ -383,7 +383,7 @@ impl AssetPlan<'_> {
         if !matches!(self.phase, AssetPlanPhase::Body) {
             return Ok(());
         }
-        while let Some(reference) = self.references.next() {
+        for reference in self.references.by_ref() {
             if let Some(body) = self.body
                 && !body.contains(&format!("../image/{}", escape_html(&reference)))
             {

@@ -766,7 +766,7 @@ fn push_rendered_section(
         .collect::<Vec<_>>();
     let (fragment, emitted) = render_marked_lines(
         current.iter().map(String::as_str),
-        &no_br_flags,
+        no_br_flags,
         &line_chapters,
         config,
         page_marker,

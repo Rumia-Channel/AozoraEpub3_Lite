@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::{EpubAsset, EpubMetadata, EpubSection, NavChapter, TITLE_PAGE_MARKER, is_title_page};
 const PAGE_MIDDLE_MARKER: &str = "<!-- aozora-page-middle -->";
 const PAGE_BOTTOM_MARKER: &str = "<!-- aozora-page-bottom -->";
@@ -76,12 +78,59 @@ fn lf_to_crlf(text: String) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r\n")
 }
 
-fn asset_manifest_id(path: &str, fallback: usize) -> String {
+fn is_image_asset(asset: &EpubAsset) -> bool {
+    asset.path.starts_with("image/") || asset.media_type.starts_with("image/")
+}
+
+fn numeric_stem(path: &str) -> Option<u32> {
     let filename = path.rsplit('/').next().unwrap_or(path);
     let stem = filename.split('.').next().unwrap_or(filename);
-    stem.parse::<u32>()
-        .map(|number| format!("img{number:04}"))
-        .unwrap_or_else(|_| format!("img{fallback:04}"))
+    stem.parse::<u32>().ok()
+}
+
+/// Claims `preferred` in the manifest, adding a numeric suffix only when the
+/// same id was already emitted (duplicate stems or fallback collisions).
+fn claim_manifest_id(preferred: String, used: &mut HashSet<String>) -> String {
+    if used.insert(preferred.clone()) {
+        return preferred;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{preferred}_{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+/// Java `package.vm` derives image item ids from the illustration number
+/// (`image/0033.jpg` -> `img0033`). Supplementary assets (styles, fonts, ...)
+/// live in the same manifest, so they get an `assetNNNN` id instead of reusing
+/// the positional `imgNNNN` fallback: image numbers can have gaps, and the
+/// fallback used to collide with an illustration's id (issue #3).
+fn asset_manifest_id(
+    asset: &EpubAsset,
+    fallback: usize,
+    reserved_images: &HashSet<String>,
+    used: &mut HashSet<String>,
+) -> String {
+    if !is_image_asset(asset) {
+        return claim_manifest_id(format!("asset{fallback:04}"), used);
+    }
+    if let Some(number) = numeric_stem(&asset.path) {
+        return claim_manifest_id(format!("img{number:04}"), used);
+    }
+    // Non-numeric image names keep the positional `imgNNNN` id, but must not
+    // take a number that a numeric image in this book already owns.
+    let mut number = fallback;
+    loop {
+        let candidate = format!("img{number:04}");
+        if !reserved_images.contains(&candidate) && used.insert(candidate.clone()) {
+            return candidate;
+        }
+        number += 1;
+    }
 }
 
 pub(super) fn render_package(
@@ -209,6 +258,14 @@ pub(super) fn render_package(
     // Java: 外字フォントの item は xhtml セクション群の後、ncx の前に出力される
     let mut manifest_gaiji = String::new();
     let mut gaiji_number = 0;
+    // IDs that numbered images own regardless of where they appear in `assets`.
+    let reserved_image_ids = assets
+        .iter()
+        .filter(|asset| !asset.path.starts_with("gaiji/") && is_image_asset(asset))
+        .filter_map(|asset| numeric_stem(&asset.path))
+        .map(|number| format!("img{number:04}"))
+        .collect::<HashSet<_>>();
+    let mut used_manifest_ids = HashSet::new();
     for (index, asset) in assets.iter().enumerate() {
         // Java: `properties="cover-image"` は表紙ページを出力するときだけ付く
         // (Epub3Writer の insertCoverPage ブロックで setIsCover(true) される)。
@@ -220,14 +277,20 @@ pub(super) fn render_package(
             };
         if asset.path.starts_with("gaiji/") {
             gaiji_number += 1;
+            let id = claim_manifest_id(format!("gaiji_{gaiji_number}"), &mut used_manifest_ids);
             manifest_gaiji.push_str(&format!(
-                "\t\t<item id=\"gaiji_{gaiji_number}\" href=\"{}\" media-type=\"{}\"{properties}/>\n",
+                "\t\t<item id=\"{id}\" href=\"{}\" media-type=\"{}\"{properties}/>\n",
                 xml_escape(&asset.path),
                 xml_escape(&asset.media_type),
             ));
             continue;
         }
-        let id = asset_manifest_id(&asset.path, index + 1);
+        let id = asset_manifest_id(
+            asset,
+            index + 1,
+            &reserved_image_ids,
+            &mut used_manifest_ids,
+        );
         // Java package.vm は表紙画像だけ属性の順序が異なる。
         if properties.is_empty() {
             manifest_assets.push_str(&format!(

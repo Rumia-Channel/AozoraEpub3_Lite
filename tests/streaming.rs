@@ -163,10 +163,12 @@ fn incremental_conversion_emits_without_retaining_previous_sections() {
 
 #[test]
 fn comment_heading_and_empty_line_state_survive_input_calls() {
-    let mut config = AozoraConfig::default();
-    config.comment_print = false;
-    config.remove_empty_line = 1;
-    config.max_empty_line = 2;
+    let config = AozoraConfig {
+        comment_print: false,
+        remove_empty_line: 1,
+        max_empty_line: 2,
+        ..AozoraConfig::default()
+    };
     let input = "前半\n--------------------------------------------------\n隠す\n--------------------------------------------------\n\n\n後半\n［＃改ページ］\n末尾";
     let mut stream = SectionStream::new(&config, true);
     let mut sections = Vec::new();
