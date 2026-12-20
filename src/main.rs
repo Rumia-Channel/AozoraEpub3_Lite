@@ -1,15 +1,15 @@
 use aozora_epub3_lite::pipeline::{
-    CollectedAsset, ImagePageType, build_metadata, build_title_page_markup,
-    collect_assets, compare_image_names, decorate_image_tags, image_dimensions, is_auto_cover,
+    CollectedAsset, ImagePageType, build_metadata, build_title_page_markup, collect_assets,
+    compare_image_names, decorate_image_tags, image_dimensions, is_auto_cover,
     media_type_for_extension, reflow_image_sections, remove_image_sources,
     remove_missing_image_sources, rewrite_image_source, rotate_for_image, svg_image_fragment,
 };
 use aozora_epub3_lite::{
     AozoraConfig, EpubAsset, EpubBook, Input, NavChapter, StyleSettings, TextEntry, TitleType,
     aozora_text_to_xhtml_sections_with_chapters, collect_image_alts, decode_text,
-    detect_meta_with_gaiji, escape_html, file_title_creator,
-    image::compresses_to_jpeg, image::process as process_image,
-    image_references, inline_to_xhtml, remove_metadata_lines, tcy_label,
+    detect_meta_with_gaiji, escape_html, file_title_creator, image::compresses_to_jpeg,
+    image::process as process_image, image_references, inline_to_xhtml, remove_metadata_lines,
+    tcy_label,
 };
 use std::env;
 use std::error::Error;
@@ -134,7 +134,9 @@ fn run() -> Result<(), Box<dyn Error>> {
 /// いずれも INI キーとして画像パイプラインに届く。
 fn apply_cli_image_overrides(options: &CliOptions, config: &mut AozoraConfig) {
     if let Some(compress) = options.compress {
-        config.ini.set("ImageCompress", if compress { "1" } else { "0" });
+        config
+            .ini
+            .set("ImageCompress", if compress { "1" } else { "0" });
     }
     if let Some(quality) = options.jpeg_quality {
         config.ini.set("JpegQuality", quality.to_string());
@@ -267,8 +269,14 @@ fn convert_input(
         // NoIllust では本文から消えた挿絵を EPUB に格納しない
         let body_filter = config.no_illust.then(|| sections.concat());
         let compress = config.ini.get_bool("ImageCompress").unwrap_or(false);
-        let (mut assets, cover) =
-            collect_assets(&input, entry, &text, cover_setting, body_filter.as_deref(), compress)?;
+        let (mut assets, cover) = collect_assets(
+            &input,
+            entry,
+            &text,
+            cover_setting,
+            body_filter.as_deref(),
+            compress,
+        )?;
         // 装飾を書き換え前に実行: 書き換え前の src（../image/{参照名}）から
         // 参照単位の available（拡張子違いの解決有無）を判定する。Java の
         // getImageWidthRatio(srcFilePath) は元の参照名で引けなければ ratio=0 → fit。
@@ -518,7 +526,11 @@ fn convert_image_only(
             });
         sections.push(fragment);
         assets.push(CollectedAsset {
-            asset: EpubAsset::new(format!("image/{output_name}"), output_media_type, processed_data),
+            asset: EpubAsset::new(
+                format!("image/{output_name}"),
+                output_media_type,
+                processed_data,
+            ),
             references: vec![output_name.clone()],
             available: vec![true],
             source: output_name.clone(),
@@ -766,11 +778,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CliOptions, Stri
                 let value = inline_value
                     .or_else(|| iter.next())
                     .ok_or_else(|| "--max-height requires a value".to_owned())?;
-                options.max_height = Some(
-                    value
-                        .parse::<u32>()
-                        .map_err(|_| format!("--max-height expects a pixel count, got: {value}"))?,
-                );
+                options.max_height =
+                    Some(value.parse::<u32>().map_err(|_| {
+                        format!("--max-height expects a pixel count, got: {value}")
+                    })?);
             }
             "device" => {
                 options.device = Some(
@@ -1172,14 +1183,22 @@ mod tests {
     fn cli_flags_override_ini_image_settings() {
         // INI で圧縮・品質・リサイズが有効でも CLI フラグが上書きする
         let mut config = AozoraConfig::from_ini(
-            IniSettings::parse("ImageCompress=1
+            IniSettings::parse(
+                "ImageCompress=1
 JpegQuality=50
 ResizeW=1
 ResizeNumW=400
-").unwrap(),
+",
+            )
+            .unwrap(),
         );
         let options = parse(&[
-            "--no-compress", "--jpeg-quality", "90", "--max-width", "600", "a.txt",
+            "--no-compress",
+            "--jpeg-quality",
+            "90",
+            "--max-width",
+            "600",
+            "a.txt",
         ])
         .unwrap();
         apply_cli_image_overrides(&options, &mut config);
@@ -1190,9 +1209,12 @@ ResizeNumW=400
         // フラグ未指定のキーは INI のまま
         let options = parse(&["a.txt"]).unwrap();
         let mut config = AozoraConfig::from_ini(
-            IniSettings::parse("ImageCompress=1
+            IniSettings::parse(
+                "ImageCompress=1
 JpegQuality=50
-").unwrap(),
+",
+            )
+            .unwrap(),
         );
         apply_cli_image_overrides(&options, &mut config);
         assert_eq!(config.ini.get("ImageCompress"), Some("1"));

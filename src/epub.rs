@@ -595,7 +595,9 @@ impl EpubBook {
         append_gaiji_from_markup(
             &mut self.assets,
             config,
-            self.sections.iter().map(|section| section.body_fragment.as_str())
+            self.sections
+                .iter()
+                .map(|section| section.body_fragment.as_str())
                 .chain(title.into_iter().flatten()),
         )
     }
@@ -735,7 +737,9 @@ impl<W: Write> EpubStreamWriter<W> {
             name: entry.name.clone(),
             asset_path: entry.asset_path().map(str::to_owned),
             section_index: match entry.source {
-                EpubEntrySource::Section(index) if self.book.sections[index].deferred => Some(index),
+                EpubEntrySource::Section(index) if self.book.sections[index].deferred => {
+                    Some(index)
+                }
                 _ => None,
             },
         })
@@ -744,23 +748,34 @@ impl<W: Write> EpubStreamWriter<W> {
     /// Renders the current entry as an owned buffer. Use
     /// [`Self::render_current_data`] to avoid copying static or shared bytes.
     pub fn render_current(&mut self, section: Option<&str>) -> Result<Vec<u8>, EpubError> {
-        self.render_current_data(section).map(EpubEntryData::into_vec)
+        self.render_current_data(section)
+            .map(EpubEntryData::into_vec)
     }
 
     /// Renders only the current generated entry. Deferred sections require the
     /// replayed fragment; external assets are written directly with `write_chunk`.
     /// Resident asset data is moved out and can be consumed in bounded chunks.
-    pub fn render_current_data(&mut self, section: Option<&str>) -> Result<EpubEntryData, EpubError> {
+    pub fn render_current_data(
+        &mut self,
+        section: Option<&str>,
+    ) -> Result<EpubEntryData, EpubError> {
         self.check_active()?;
-        let entry = self.entries.get(self.index)
+        let entry = self
+            .entries
+            .get(self.index)
             .ok_or(EpubError::InvalidMetadata("write past the last EPUB entry"))?;
         match entry.source {
             EpubEntrySource::EmbeddedAsset(index) => {
                 let asset = &mut self.book.assets[index];
-                asset.data.take().ok_or_else(|| EpubError::MissingAsset(asset.path.clone()))
+                asset
+                    .data
+                    .take()
+                    .ok_or_else(|| EpubError::MissingAsset(asset.path.clone()))
             }
             EpubEntrySource::Static(bytes) => Ok(EpubEntryData::Static(bytes)),
-            _ => Ok(EpubEntryData::Owned(render_entry(&self.book, entry, section)?.into_owned())),
+            _ => Ok(EpubEntryData::Owned(
+                render_entry(&self.book, entry, section)?.into_owned(),
+            )),
         }
     }
 
@@ -769,7 +784,9 @@ impl<W: Write> EpubStreamWriter<W> {
         if self.open {
             return Err(EpubError::InvalidMetadata("EPUB entry already open"));
         }
-        let entry = self.entries.get(self.index)
+        let entry = self
+            .entries
+            .get(self.index)
             .ok_or(EpubError::InvalidMetadata("write past the last EPUB entry"))?;
         let options = SimpleFileOptions::default().compression_method(entry.method);
         if let Err(error) = self.archive.start_file(entry.name.as_str(), options) {
@@ -842,7 +859,12 @@ impl<W: Write> EpubStreamWriter<W> {
     }
 }
 
-fn push_static(entries: &mut Vec<EpubEntry>, name: &str, content: &'static [u8], method: CompressionMethod) {
+fn push_static(
+    entries: &mut Vec<EpubEntry>,
+    name: &str,
+    content: &'static [u8],
+    method: CompressionMethod,
+) {
     entries.push(EpubEntry {
         name: name.to_owned(),
         method,
@@ -851,7 +873,11 @@ fn push_static(entries: &mut Vec<EpubEntry>, name: &str, content: &'static [u8],
 }
 
 fn push_generated(entries: &mut Vec<EpubEntry>, name: String, source: EpubEntrySource) {
-    entries.push(EpubEntry { name, method: CompressionMethod::Deflated, source });
+    entries.push(EpubEntry {
+        name,
+        method: CompressionMethod::Deflated,
+        source,
+    });
 }
 
 fn push_asset(entries: &mut Vec<EpubEntry>, index: usize, asset: &EpubAsset) {
@@ -866,22 +892,59 @@ fn push_asset(entries: &mut Vec<EpubEntry>, index: usize, asset: &EpubAsset) {
 fn entries_for(book: &EpubBook) -> Vec<EpubEntry> {
     let mut entries = Vec::new();
     let image_only = is_image_only(&book.sections);
-    push_static(&mut entries, "mimetype", MIMETYPE.as_bytes(), CompressionMethod::Stored);
-    push_static(&mut entries, "META-INF/container.xml", CONTAINER_XML.as_bytes(), CompressionMethod::Deflated);
+    push_static(
+        &mut entries,
+        "mimetype",
+        MIMETYPE.as_bytes(),
+        CompressionMethod::Stored,
+    );
+    push_static(
+        &mut entries,
+        "META-INF/container.xml",
+        CONTAINER_XML.as_bytes(),
+        CompressionMethod::Deflated,
+    );
     if image_only {
-        push_static(&mut entries, "item/style/fixed-layout-jp.css",
-            include_bytes!("../assets/aozora/template/item/style/fixed-layout-jp.css"), CompressionMethod::Deflated);
+        push_static(
+            &mut entries,
+            "item/style/fixed-layout-jp.css",
+            include_bytes!("../assets/aozora/template/item/style/fixed-layout-jp.css"),
+            CompressionMethod::Deflated,
+        );
     } else {
         for (name, content) in [
-            ("item/style/font.css", include_str!("../assets/aozora/template/item/style/font.css")),
-            ("item/style/aozora.css", include_str!("../assets/aozora/template/item/style/aozora.css")),
-            ("item/style/fixed-layout-jp.css", include_str!("../assets/aozora/template/item/style/fixed-layout-jp.css")),
+            (
+                "item/style/font.css",
+                include_str!("../assets/aozora/template/item/style/font.css"),
+            ),
+            (
+                "item/style/aozora.css",
+                include_str!("../assets/aozora/template/item/style/aozora.css"),
+            ),
+            (
+                "item/style/fixed-layout-jp.css",
+                include_str!("../assets/aozora/template/item/style/fixed-layout-jp.css"),
+            ),
             ("item/style/book-style.css", BOOK_STYLE_CSS),
-            ("item/style/style-reset.css", include_str!("../assets/aozora/template/item/style/style-reset.css")),
-            ("item/style/style-standard.css", include_str!("../assets/aozora/template/item/style/style-standard.css")),
-            ("item/style/style-advance.css", include_str!("../assets/aozora/template/item/style/style-advance.css")),
+            (
+                "item/style/style-reset.css",
+                include_str!("../assets/aozora/template/item/style/style-reset.css"),
+            ),
+            (
+                "item/style/style-standard.css",
+                include_str!("../assets/aozora/template/item/style/style-standard.css"),
+            ),
+            (
+                "item/style/style-advance.css",
+                include_str!("../assets/aozora/template/item/style/style-advance.css"),
+            ),
         ] {
-            push_static(&mut entries, name, content.as_bytes(), CompressionMethod::Deflated);
+            push_static(
+                &mut entries,
+                name,
+                content.as_bytes(),
+                CompressionMethod::Deflated,
+            );
         }
     }
     if image_only {
@@ -890,7 +953,11 @@ fn entries_for(book: &EpubBook) -> Vec<EpubEntry> {
         }
     }
     if !image_only && book.cover_page_enabled() {
-        push_generated(&mut entries, "item/xhtml/cover.xhtml".to_owned(), EpubEntrySource::Cover);
+        push_generated(
+            &mut entries,
+            "item/xhtml/cover.xhtml".to_owned(),
+            EpubEntrySource::Cover,
+        );
     }
     let mut body_number = 0;
     for (index, section) in book.sections.iter().enumerate() {
@@ -903,11 +970,27 @@ fn entries_for(book: &EpubBook) -> Vec<EpubEntry> {
         push_generated(&mut entries, name, EpubEntrySource::Section(index));
     }
     if !image_only {
-        push_generated(&mut entries, "item/style/text.css".to_owned(), EpubEntrySource::TextStyle);
+        push_generated(
+            &mut entries,
+            "item/style/text.css".to_owned(),
+            EpubEntrySource::TextStyle,
+        );
     }
-    push_generated(&mut entries, "item/standard.opf".to_owned(), EpubEntrySource::Package);
-    push_generated(&mut entries, "item/nav.xhtml".to_owned(), EpubEntrySource::Navigation);
-    push_generated(&mut entries, "item/toc.ncx".to_owned(), EpubEntrySource::Ncx);
+    push_generated(
+        &mut entries,
+        "item/standard.opf".to_owned(),
+        EpubEntrySource::Package,
+    );
+    push_generated(
+        &mut entries,
+        "item/nav.xhtml".to_owned(),
+        EpubEntrySource::Navigation,
+    );
+    push_generated(
+        &mut entries,
+        "item/toc.ncx".to_owned(),
+        EpubEntrySource::Ncx,
+    );
     if !image_only {
         for (index, asset) in book.assets.iter().enumerate() {
             push_asset(&mut entries, index, asset);
@@ -916,40 +999,89 @@ fn entries_for(book: &EpubBook) -> Vec<EpubEntry> {
     entries
 }
 
-fn render_entry<'a>(book: &'a EpubBook, entry: &EpubEntry, body: Option<&str>) -> Result<Cow<'a, [u8]>, EpubError> {
+fn render_entry<'a>(
+    book: &'a EpubBook,
+    entry: &EpubEntry,
+    body: Option<&str>,
+) -> Result<Cow<'a, [u8]>, EpubError> {
     let text = match &entry.source {
         EpubEntrySource::Static(bytes) => return Ok(Cow::Borrowed(bytes)),
         EpubEntrySource::Asset(index) | EpubEntrySource::EmbeddedAsset(index) => {
             let asset = &book.assets[*index];
-            let data = asset.data.as_deref()
+            let data = asset
+                .data
+                .as_deref()
                 .ok_or_else(|| EpubError::MissingAsset(asset.path.clone()))?;
             return Ok(Cow::Borrowed(data));
         }
         EpubEntrySource::Section(index) => {
             let section = &book.sections[*index];
             let body = if section.deferred {
-                body.ok_or(EpubError::InvalidMetadata("deferred EPUB section body missing"))?
+                body.ok_or(EpubError::InvalidMetadata(
+                    "deferred EPUB section body missing",
+                ))?
             } else {
                 &section.body_fragment
             };
-            let extra_css = book.assets.iter().map(|asset| &asset.path)
+            let extra_css = book
+                .assets
+                .iter()
+                .map(|asset| &asset.path)
                 .filter(|path| path.starts_with("style/") && path.ends_with(".css"))
-                .cloned().collect::<Vec<_>>();
-            render_section(&book.metadata, body, book.vertical, book.kindle,
-                book.title_markup.as_deref(), book.creator_markup.as_deref(),
-                book.title_page_markup.as_deref(), book.title_page_type, &extra_css)
+                .cloned()
+                .collect::<Vec<_>>();
+            render_section(
+                &book.metadata,
+                body,
+                book.vertical,
+                book.kindle,
+                book.title_markup.as_deref(),
+                book.creator_markup.as_deref(),
+                book.title_page_markup.as_deref(),
+                book.title_page_type,
+                &extra_css,
+            )
         }
-        EpubEntrySource::Cover => render_cover(&book.metadata,
-            book.cover_asset.as_deref().ok_or(EpubError::InvalidMetadata("cover asset"))?,
-            book.cover_dimensions, book.kindle),
+        EpubEntrySource::Cover => render_cover(
+            &book.metadata,
+            book.cover_asset
+                .as_deref()
+                .ok_or(EpubError::InvalidMetadata("cover asset"))?,
+            book.cover_dimensions,
+            book.kindle,
+        ),
         EpubEntrySource::TextStyle => render_text_css(&book.assets, &book.style),
-        EpubEntrySource::Package => render_package(&book.metadata, &book.sections, &book.assets,
-            book.cover_asset.as_deref(), book.vertical, book.toc_page, book.cover_page_enabled()),
-        EpubEntrySource::Navigation => render_nav(&book.metadata, &book.sections, book.vertical,
-            &book.metadata.title, &book.chapters, book.toc_vertical, book.toc_page, book.nav_nest,
-            book.title_toc, book.cover_page_enabled(), book.cover_page_enabled() && book.cover_page_toc),
-        EpubEntrySource::Ncx => render_ncx(&book.metadata, &book.sections, &book.metadata.title,
-            &book.chapters, book.ncx_nest, book.title_toc, book.cover_page_enabled() && book.cover_page_toc),
+        EpubEntrySource::Package => render_package(
+            &book.metadata,
+            &book.sections,
+            &book.assets,
+            book.cover_asset.as_deref(),
+            book.vertical,
+            book.toc_page,
+            book.cover_page_enabled(),
+        ),
+        EpubEntrySource::Navigation => render_nav(
+            &book.metadata,
+            &book.sections,
+            book.vertical,
+            &book.metadata.title,
+            &book.chapters,
+            book.toc_vertical,
+            book.toc_page,
+            book.nav_nest,
+            book.title_toc,
+            book.cover_page_enabled(),
+            book.cover_page_enabled() && book.cover_page_toc,
+        ),
+        EpubEntrySource::Ncx => render_ncx(
+            &book.metadata,
+            &book.sections,
+            &book.metadata.title,
+            &book.chapters,
+            book.ncx_nest,
+            book.title_toc,
+            book.cover_page_enabled() && book.cover_page_toc,
+        ),
     };
     Ok(Cow::Owned(text.into_bytes()))
 }
@@ -962,8 +1094,9 @@ fn write_epub_body<W: Write + Seek>(
     for entry in entries_for(book) {
         let options = SimpleFileOptions::default().compression_method(entry.method);
         let bytes = match render_entry(book, &entry, None) {
-            Err(EpubError::MissingAsset(path)) => Cow::Owned(
-                provider(&path).ok_or(EpubError::MissingAsset(path))?),
+            Err(EpubError::MissingAsset(path)) => {
+                Cow::Owned(provider(&path).ok_or(EpubError::MissingAsset(path))?)
+            }
             result => result?,
         };
         archive.start_file(entry.name.as_str(), options)?;
@@ -1196,10 +1329,10 @@ mod tests {
         let mut z2 = ZipArchive::new(Cursor::new(streamed.into_inner())).unwrap();
         assert_eq!(z1.len(), z2.len());
         let names = (0..z1.len())
-            .map(|index| z1.by_index(index).unwrap().name().to_owned())
+            .map(|index| z1.by_index(index).unwrap().name().unwrap().into_owned())
             .collect::<Vec<_>>();
         let stream_names = (0..z2.len())
-            .map(|index| z2.by_index(index).unwrap().name().to_owned())
+            .map(|index| z2.by_index(index).unwrap().name().unwrap().into_owned())
             .collect::<Vec<_>>();
         assert_eq!(names, stream_names);
         for name in names {

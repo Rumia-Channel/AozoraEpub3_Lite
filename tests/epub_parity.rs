@@ -79,7 +79,7 @@ fn read_entries(path: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     let mut entries = std::collections::BTreeMap::new();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).unwrap();
-        let name = entry.name().to_owned();
+        let name = entry.name().unwrap().into_owned();
         let mut content = Vec::new();
         entry.read_to_end(&mut content).unwrap();
         assert!(

@@ -449,13 +449,33 @@ fn incremental_metadata_keeps_pending_asset_and_cover_boundary() {
     let entry = &input.text_entries()[0];
     let mut plan = plan_assets(&input, entry, text, Some("0"), None).unwrap();
     let error = plan.provide_dimensions(None).err().unwrap();
-    assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::InvalidInput);
-    assert_eq!(plan.next_request().unwrap().unwrap().source, "dir/small.png");
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        plan.next_request().unwrap().unwrap().source,
+        "dir/small.png"
+    );
     let error = plan.next_request().err().unwrap();
-    assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::InvalidInput);
-    plan.provide_dimensions(Some(ImageDimensions { width: 64, height: 80 })).unwrap();
-    assert_eq!(plan.next_request().unwrap().unwrap().source, "dir/cover.png");
-    plan.provide_dimensions(Some(ImageDimensions { width: 65, height: 65 })).unwrap();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    plan.provide_dimensions(Some(ImageDimensions {
+        width: 64,
+        height: 80,
+    }))
+    .unwrap();
+    assert_eq!(
+        plan.next_request().unwrap().unwrap().source,
+        "dir/cover.png"
+    );
+    plan.provide_dimensions(Some(ImageDimensions {
+        width: 65,
+        height: 65,
+    }))
+    .unwrap();
     assert!(plan.next_request().unwrap().is_none());
     let (assets, cover) = plan.complete().unwrap();
     assert_eq!(cover.as_deref(), Some("image/0002.png"));
@@ -472,12 +492,24 @@ fn body_metadata_failure_precedes_later_cover_validation() {
     ]);
     let input = Input::from_source(std::sync::Arc::new(source)).unwrap();
     let entry = &input.text_entries()[0];
-    let error = plan_assets(&input, entry, text, Some("../escape.png"), None).unwrap()
+    let error = plan_assets(&input, entry, text, Some("../escape.png"), None)
+        .unwrap()
         .finish(|_| Err(io::Error::new(io::ErrorKind::BrokenPipe, "metadata unavailable").into()))
-        .err().unwrap();
-    assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::BrokenPipe);
-    let error = plan_assets(&input, entry, text, None, None).unwrap().complete().err().unwrap();
-    assert_eq!(error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::InvalidInput);
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    let error = plan_assets(&input, entry, text, None, None)
+        .unwrap()
+        .complete()
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.downcast_ref::<io::Error>().unwrap().kind(),
+        io::ErrorKind::InvalidInput
+    );
 }
 
 /// 不透明 PNG を圧縮有効で収集すると拡張子と media type が JPEG に切り替わり、

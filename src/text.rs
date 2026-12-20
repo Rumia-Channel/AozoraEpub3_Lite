@@ -371,7 +371,11 @@ impl<C: std::borrow::Borrow<AozoraConfig>> SectionStream<C> {
         }
     }
 
-    pub fn push_line(&mut self, line: &str, emit: &mut impl FnMut(String)) -> Result<(), TextError> {
+    pub fn push_line(
+        &mut self,
+        line: &str,
+        emit: &mut impl FnMut(String),
+    ) -> Result<(), TextError> {
         if self.finished {
             return Err(TextError::InvalidInput);
         }
@@ -434,9 +438,16 @@ impl<C: std::borrow::Borrow<AozoraConfig>> SectionStream<C> {
         let line_index = self.line_index;
         self.line_index += 1;
         let SectionState {
-            mut current, mut no_br, mut page_marker, mut section_index,
-            mut add_section_chapter, mut chapters, mut chapter_lines,
-            mut pending_heading, mut add_next_chapter_name, mut last_empty_line,
+            mut current,
+            mut no_br,
+            mut page_marker,
+            mut section_index,
+            mut add_section_chapter,
+            mut chapters,
+            mut chapter_lines,
+            mut pending_heading,
+            mut add_next_chapter_name,
+            mut last_empty_line,
         } = std::mem::take(&mut self.state);
         let line_start_section = section_index;
 
@@ -657,12 +668,23 @@ impl<C: std::borrow::Borrow<AozoraConfig>> SectionStream<C> {
             }
         }
         self.state = SectionState {
-            current, no_br, page_marker, section_index, add_section_chapter,
-            chapters, chapter_lines, pending_heading, add_next_chapter_name, last_empty_line,
+            current,
+            no_br,
+            page_marker,
+            section_index,
+            add_section_chapter,
+            chapters,
+            chapter_lines,
+            pending_heading,
+            add_next_chapter_name,
+            last_empty_line,
         };
     }
 
-    pub fn finish(&mut self, emit: &mut impl FnMut(String)) -> Result<Vec<ChapterRecord>, TextError> {
+    pub fn finish(
+        &mut self,
+        emit: &mut impl FnMut(String),
+    ) -> Result<Vec<ChapterRecord>, TextError> {
         if self.finished {
             return Err(TextError::InvalidInput);
         }
@@ -672,8 +694,15 @@ impl<C: std::borrow::Borrow<AozoraConfig>> SectionStream<C> {
         trim_trailing_empty_lines(&mut state.current);
         state.no_br.truncate(state.current.len());
         if !state.current.is_empty() || state.section_index == 0 {
-            push_rendered_section(emit, &mut state.current, &mut state.no_br,
-                &mut state.chapter_lines, &mut state.chapters, state.page_marker, self.config.borrow());
+            push_rendered_section(
+                emit,
+                &mut state.current,
+                &mut state.no_br,
+                &mut state.chapter_lines,
+                &mut state.chapters,
+                state.page_marker,
+                self.config.borrow(),
+            );
         }
         if self.config.borrow().chapter_exclude {
             exclude_toc_chapters(&mut state.chapters);
@@ -1380,142 +1409,99 @@ fn render_lines<'a>(
         .chain(config.block_close_tags.keys())
         .map(|note| format!("［＃{note}］"))
         .collect::<Vec<_>>();
-    let expanded_lines = lines.into_iter().enumerate().flat_map(|(index, line)| { let pieces = if no_br.get(index).copied().unwrap_or(false) { vec![(index, line.to_owned())] } else { split_block_notes(line, &block_markers).into_iter().map(|piece| (index, piece)).collect() }; merge_same_line_block_pieces(pieces, config) });
-
-    for (line_index, line) in expanded_lines { let line = line.as_str(); has_line = true;
-    let line_no_br = no_br.get(line_index).copied().unwrap_or(false);
-    let page_break_chapter = chapter_lines
-        .iter()
-        .find(|(index, _)| *index == line_index)
-        .map(|(_, pbc)| *pbc);
-    let chapter_id = page_break_chapter.map(|_| format!("kobo.{}.1", output_count + 1));
-    if let Some(id) = chapter_id.as_deref() {
-        emitted.push((line_index, id.to_owned()));
-    }
-    if line_no_br {
-        // Java: noBr 行は <p> で括らず行全体を1行出力する。
-        // ブロック注記は convert_inline が inline_notes 経由でタグ化するが、
-        // chuki_tag.txt に無い複合字下げ（ここから N 字下げ、折り返して M
-        // 字下げ / N 字下げ、M 字詰め）だけはここでタグを差し込む。
-        output_count += 1;
-        // Java: 字下げブロック継続時は前の字下げブロックを閉じて同じ行で開く
-        // (convertTextLineToEpub3 の `字下げ省略` → buf.append("</div>"))。
-        let open_tag = indent_block_open_tag(line, config);
-        let previous_close = match open_tag {
-            Some(_) if blocks.iter().any(OpenBlock::is_indent) => {
-                blocks.pop().map(|block| block.close_tag().to_owned())
-            }
-            _ => None,
+    let expanded_lines = lines.into_iter().enumerate().flat_map(|(index, line)| {
+        let pieces = if no_br.get(index).copied().unwrap_or(false) {
+            vec![(index, line.to_owned())]
+        } else {
+            split_block_notes(line, &block_markers)
+                .into_iter()
+                .map(|piece| (index, piece))
+                .collect()
         };
-        let mut converted = convert_no_br_block_notes(line, config, in_yoko, &mut blocks);
-        if let (Some(open_tag), Some(close_tag)) = (open_tag, previous_close)
-            && let Some(position) = converted.find(&open_tag)
-        {
-            converted.insert_str(position, &close_tag);
+        merge_same_line_block_pieces(pieces, config)
+    });
+
+    for (line_index, line) in expanded_lines {
+        let line = line.as_str();
+        has_line = true;
+        let line_no_br = no_br.get(line_index).copied().unwrap_or(false);
+        let page_break_chapter = chapter_lines
+            .iter()
+            .find(|(index, _)| *index == line_index)
+            .map(|(_, pbc)| *pbc);
+        let chapter_id = page_break_chapter.map(|_| format!("kobo.{}.1", output_count + 1));
+        if let Some(id) = chapter_id.as_deref() {
+            emitted.push((line_index, id.to_owned()));
         }
-        let converted = chapter_id
-            .map(|id| inject_kobo_id(&converted, &id))
-            .unwrap_or(converted);
-        fragment.push_str(&converted);
-        fragment.push('\n');
-        // 分割を省略したため、ブロック開閉・横組み状態をここで追跡する
-        for (note, _) in line_note_names(line) {
-            if config.block_open_tags.contains_key(&note) {
-                if note.contains("横組み") {
-                    in_yoko = true;
+        if line_no_br {
+            // Java: noBr 行は <p> で括らず行全体を1行出力する。
+            // ブロック注記は convert_inline が inline_notes 経由でタグ化するが、
+            // chuki_tag.txt に無い複合字下げ（ここから N 字下げ、折り返して M
+            // 字下げ / N 字下げ、M 字詰め）だけはここでタグを差し込む。
+            output_count += 1;
+            // Java: 字下げブロック継続時は前の字下げブロックを閉じて同じ行で開く
+            // (convertTextLineToEpub3 の `字下げ省略` → buf.append("</div>"))。
+            let open_tag = indent_block_open_tag(line, config);
+            let previous_close = match open_tag {
+                Some(_) if blocks.iter().any(OpenBlock::is_indent) => {
+                    blocks.pop().map(|block| block.close_tag().to_owned())
                 }
-                if let Some(open_tag) = config.block_open_tags.get(&note) {
-                    blocks.push(OpenBlock::Configured {
-                        fallback_close_tag: fallback_close_tag(open_tag),
-                        indent: note.contains("字下げ"),
-                    });
-                }
-            } else if config.block_close_tags.contains_key(&note) {
-                if note.contains("横組み終わり") {
-                    in_yoko = false;
-                }
-                // Java: キャプション終わりの </span> で画像ラッパーも閉じる
-                // (printLineBuffer の noBr 行でも同じ後始末を行う)
-                if config.block_close_tags.get(&note).map(String::as_str) == Some("</span>")
-                    && image_wrapper_is_open(&fragment)
-                {
-                    fragment.push_str("</span>");
-                    fragment.push('\n');
-                }
-                blocks.pop();
-            }
-        }
-        continue;
-    }
-    if let Some(raw) = line.strip_prefix(RAW_COMMENT_PREFIX) {
-        output_count += 1;
-        fragment.push_str("<p>");
-        fragment.push_str(raw);
-        fragment.push_str("</p>\n");
-        continue;
-    }
-    if let Some((start, end, open_tag, close_tag, no_newline)) =
-        find_inline_block_note(line, config)
-    {
-        output_count += 1;
-        // Java: インライン字下げ注記でも字下げブロック継続時は前ブロックを閉じる
-        let note =
-            &line[start + "［＃".len()..line[start..].find('］').map_or(start, |o| start + o)];
-        if note.contains("字下げ")
-            && blocks.iter().any(OpenBlock::is_indent)
-            && let Some(block) = blocks.pop()
-        {
-            let close = match block {
-                OpenBlock::Generated { close_tag, .. } => close_tag,
-                OpenBlock::Configured {
-                    fallback_close_tag, ..
-                } => fallback_close_tag,
+                _ => None,
             };
-            fragment.push_str(&close);
-        }
-        // Java は行全体を 1 バッファで処理するので、注記前の本文と
-        // 開きタグの分だけ後続テキストの位置が後ろにずれる
-        // (id は Java では変換後の printLineBuffer で付くため数えない)。
-        let (prefix, prefix_len) = convert_inline_span(&line[..start], config, in_yoko, 0);
-        fragment.push_str(&prefix);
-        let content_offset = prefix_len + phase1_markup_len(&open_tag);
-        let open_tag = chapter_id
-            .map(|id| inject_kobo_id(&open_tag, &id))
-            .unwrap_or(open_tag);
-        fragment.push_str(&open_tag);
-        fragment.push_str(&convert_inline_at(
-            &line[end..],
-            config,
-            in_yoko,
-            content_offset,
-        ));
-        fragment.push_str(&close_tag);
-        if !no_newline {
+            let mut converted = convert_no_br_block_notes(line, config, in_yoko, &mut blocks);
+            if let (Some(open_tag), Some(close_tag)) = (open_tag, previous_close)
+                && let Some(position) = converted.find(&open_tag)
+            {
+                converted.insert_str(position, &close_tag);
+            }
+            let converted = chapter_id
+                .map(|id| inject_kobo_id(&converted, &id))
+                .unwrap_or(converted);
+            fragment.push_str(&converted);
             fragment.push('\n');
+            // 分割を省略したため、ブロック開閉・横組み状態をここで追跡する
+            for (note, _) in line_note_names(line) {
+                if config.block_open_tags.contains_key(&note) {
+                    if note.contains("横組み") {
+                        in_yoko = true;
+                    }
+                    if let Some(open_tag) = config.block_open_tags.get(&note) {
+                        blocks.push(OpenBlock::Configured {
+                            fallback_close_tag: fallback_close_tag(open_tag),
+                            indent: note.contains("字下げ"),
+                        });
+                    }
+                } else if config.block_close_tags.contains_key(&note) {
+                    if note.contains("横組み終わり") {
+                        in_yoko = false;
+                    }
+                    // Java: キャプション終わりの </span> で画像ラッパーも閉じる
+                    // (printLineBuffer の noBr 行でも同じ後始末を行う)
+                    if config.block_close_tags.get(&note).map(String::as_str) == Some("</span>")
+                        && image_wrapper_is_open(&fragment)
+                    {
+                        fragment.push_str("</span>");
+                        fragment.push('\n');
+                    }
+                    blocks.pop();
+                }
+            }
+            continue;
         }
-        continue;
-    }
-    let trimmed = line.trim();
-    
-    if let Some((open_tag, close_tag)) = pending_config_heading.take() {
-        output_count += 1;
-        let open_tag = chapter_id
-            .map(|id| inject_kobo_id(&open_tag, &id))
-            .unwrap_or(open_tag);
-        fragment.push_str(&open_tag);
-        fragment.push_str(&convert_inline_with_yoko(line, config, in_yoko));
-        fragment.push_str(&close_tag);
-        fragment.push('\n');
-        continue;
-    }
-    
-    if !blocks.is_empty() {
-        if let Some((note, rest)) = heading_note_at_start(line)
-            && !rest.trim().is_empty()
-            && let Some((open_tag, close_tag)) = config.block_inline_tags.get(note)
+        if let Some(raw) = line.strip_prefix(RAW_COMMENT_PREFIX) {
+            output_count += 1;
+            fragment.push_str("<p>");
+            fragment.push_str(raw);
+            fragment.push_str("</p>\n");
+            continue;
+        }
+        if let Some((start, end, open_tag, close_tag, no_newline)) =
+            find_inline_block_note(line, config)
         {
             output_count += 1;
             // Java: インライン字下げ注記でも字下げブロック継続時は前ブロックを閉じる
+            let note =
+                &line[start + "［＃".len()..line[start..].find('］').map_or(start, |o| start + o)];
             if note.contains("字下げ")
                 && blocks.iter().any(OpenBlock::is_indent)
                 && let Some(block) = blocks.pop()
@@ -1528,227 +1514,48 @@ fn render_lines<'a>(
                 };
                 fragment.push_str(&close);
             }
-            // Java: 注記前の行頭空白（leading）は convertEscapedText で無トリム出力される
-            let leading_len = line.len() - line.trim_start().len();
-            let content_offset =
-                phase1_text_len(&line[..leading_len]) + phase1_markup_len(open_tag);
-            let open_tag = chapter_id
-                .map(|id| inject_kobo_id(open_tag, &id))
-                .unwrap_or_else(|| open_tag.clone());
-            fragment.push_str(&line[..leading_len]);
-            fragment.push_str(&open_tag);
-            fragment.push_str(&convert_inline_at(rest, config, in_yoko, content_offset));
-            fragment.push_str(close_tag);
-            fragment.push('\n');
-            continue;
-        }
-    
-        if let Some((note, rest)) = heading_note_at_start(line)
-            && rest.trim().is_empty()
-        {
-            let closes_generated = matches!(blocks.last(), Some(OpenBlock::Generated { .. }))
-                && is_indent_close_note(note);
-            if closes_generated {
-                if let Some(OpenBlock::Generated { close_tag, .. }) = blocks.pop() {
-                    output_count += 1;
-                    let leading_len = line.len() - line.trim_start().len();
-                    fragment.push_str(&line[..leading_len]);
-                    fragment.push_str(&close_tag);
-                    fragment.push('\n');
-                }
-                continue;
-            }
-    
-            let closes_configured = matches!(blocks.last(), Some(OpenBlock::Configured { .. }));
-            if closes_configured && let Some(close_tag) = config.block_close_tags.get(note) {
-                output_count += 1;
-                if note.contains("横組み終わり") {
-                    in_yoko = false;
-                }
-                let leading_len = line.len() - line.trim_start().len();
-                fragment.push_str(&line[..leading_len]);
-                fragment.push_str(close_tag);
-                fragment.push('\n');
-                if close_tag == "</span>" && image_wrapper_is_open(&fragment) {
-                    fragment.push_str("</span>");
-                    fragment.push('\n');
-                }
-                blocks.pop();
-                continue;
-            }
-            if let Some((open_tag, close_tag)) = generated_indent_block(note) {
-                output_count += 1;
-                let leading_len = line.len() - line.trim_start().len();
-                // Java: 字下げブロック継続時は前の字下げブロックを閉じて同じ行で開く
-                if note.contains("字下げ")
-                    && blocks.iter().any(OpenBlock::is_indent)
-                    && let Some(OpenBlock::Generated {
-                        close_tag: previous,
-                        ..
-                    }) = blocks.pop()
-                {
-                    fragment.push_str(&line[..leading_len]);
-                    fragment.push_str(&previous);
-                    fragment.push_str(&open_tag);
-                } else {
-                    fragment.push_str(&line[..leading_len]);
-                    fragment.push_str(&open_tag);
-                }
-                fragment.push('\n');
-                blocks.push(OpenBlock::Generated {
-                    close_tag,
-                    indent: note.contains("字下げ"),
-                });
-                continue;
-            }
-    
-            if let Some(open_tag) = config.block_open_tags.get(note) {
-                output_count += 1;
-                let leading_len = line.len() - line.trim_start().len();
-                // Java: 字下げブロック継続時は前の字下げブロックを閉じて同じ行で開く
-                if note.contains("字下げ")
-                    && blocks.iter().any(OpenBlock::is_indent)
-                    && let Some(OpenBlock::Configured {
-                        fallback_close_tag, ..
-                    }) = blocks.pop()
-                {
-                    fragment.push_str(&line[..leading_len]);
-                    fragment.push_str(&fallback_close_tag);
-                    fragment.push_str(open_tag);
-                } else {
-                    fragment.push_str(&line[..leading_len]);
-                    fragment.push_str(open_tag);
-                }
-                fragment.push('\n');
-                blocks.push(OpenBlock::Configured {
-                    fallback_close_tag: fallback_close_tag(open_tag),
-                    indent: note.contains("字下げ"),
-                });
-                continue;
-            }
-            if let Some(tag) = config.block_single_tags.get(note) {
-                output_count += 1;
-                let leading_len = line.len() - line.trim_start().len();
-                fragment.push_str(&line[..leading_len]);
-                fragment.push_str(tag);
-                fragment.push('\n');
-                continue;
-            }
-            if let Some((open_tag, close_tag)) = config.block_inline_tags.get(note) {
-                pending_config_heading = Some((open_tag.clone(), close_tag.clone()));
-                continue;
-            }
-        }
-        if !blocks.is_empty() {
-            append_block_line(
-                &mut fragment,
-                line,
-                config,
-                &mut output_count,
-                chapter_id.as_deref(),
-                page_break_chapter.unwrap_or(false),
-                in_yoko,
-                &mut empty_paragraphs,
-            );
-            continue;
-        }
-    }
-    
-    if let Some(note) = page_break_note(trimmed)
-        && let Some(close_tag) = config.block_close_tags.get(note)
-    {
-        output_count += 1;
-        fragment.push_str(close_tag);
-        fragment.push('\n');
-        continue;
-    }
-    
-    if let Some((note, rest)) = heading_note_at_start(line) {
-        if let Some(spec) = heading_spec(note) {
-            let content = heading_content(note, rest);
-            if content.trim().is_empty() {
-                // Java: an empty heading note emits the empty heading tag
-                // on its own line; the next line is a normal paragraph.
-                append_heading(
-                    &mut fragment,
-                    spec,
-                    "",
-                    config,
-                    &mut output_count,
-                    chapter_id.as_deref(),
-                    in_yoko,
-                );
-            } else {
-                // Java: 行頭の全角/半角空白は見出しタグの前に出力される
-                let leading_len = line.len() - line.trim_start().len();
-                fragment.push_str(&line[..leading_len]);
-                append_heading(
-                    &mut fragment,
-                    spec,
-                    content,
-                    config,
-                    &mut output_count,
-                    chapter_id.as_deref(),
-                    in_yoko,
-                );
-            }
-            continue;
-        }
-        if let Some((open_tag, close_tag)) = generated_indent_block(note) {
-            output_count += 1;
-            let content_offset = phase1_markup_len(&open_tag);
+            // Java は行全体を 1 バッファで処理するので、注記前の本文と
+            // 開きタグの分だけ後続テキストの位置が後ろにずれる
+            // (id は Java では変換後の printLineBuffer で付くため数えない)。
+            let (prefix, prefix_len) = convert_inline_span(&line[..start], config, in_yoko, 0);
+            fragment.push_str(&prefix);
+            let content_offset = prefix_len + phase1_markup_len(&open_tag);
             let open_tag = chapter_id
                 .map(|id| inject_kobo_id(&open_tag, &id))
                 .unwrap_or(open_tag);
             fragment.push_str(&open_tag);
-            if !rest.trim().is_empty() {
-                fragment.push_str(&convert_inline_at(
-                    rest.trim_start(),
-                    config,
-                    in_yoko,
-                    content_offset,
-                ));
-                fragment.push('\n');
-            } else {
+            fragment.push_str(&convert_inline_at(
+                &line[end..],
+                config,
+                in_yoko,
+                content_offset,
+            ));
+            fragment.push_str(&close_tag);
+            if !no_newline {
                 fragment.push('\n');
             }
-            blocks.push(OpenBlock::Generated {
-                close_tag,
-                indent: false,
-            });
             continue;
         }
-        if let Some(tag) = config.block_single_tags.get(note) {
+        let trimmed = line.trim();
+
+        if let Some((open_tag, close_tag)) = pending_config_heading.take() {
             output_count += 1;
-            let content_offset = phase1_markup_len(tag);
-            let tag = chapter_id
-                .map(|id| inject_kobo_id(tag, &id))
-                .unwrap_or_else(|| tag.to_owned());
-            fragment.push_str(&tag);
-            if !rest.trim().is_empty() {
-                fragment.push_str(&convert_inline_at(
-                    rest.trim_start(),
-                    config,
-                    in_yoko,
-                    content_offset,
-                ));
-            }
+            let open_tag = chapter_id
+                .map(|id| inject_kobo_id(&open_tag, &id))
+                .unwrap_or(open_tag);
+            fragment.push_str(&open_tag);
+            fragment.push_str(&convert_inline_with_yoko(line, config, in_yoko));
+            fragment.push_str(&close_tag);
             fragment.push('\n');
             continue;
         }
-        if let Some((open_tag, close_tag)) = config.block_inline_tags.get(note) {
-            if rest.trim().is_empty() {
-                pending_config_heading = Some((open_tag.clone(), close_tag.clone()));
-            } else {
+
+        if !blocks.is_empty() {
+            if let Some((note, rest)) = heading_note_at_start(line)
+                && !rest.trim().is_empty()
+                && let Some((open_tag, close_tag)) = config.block_inline_tags.get(note)
+            {
                 output_count += 1;
-                // Java: 行頭の全角/半角空白はブロック開始タグの前に出力される
-                let leading_len = line.len() - line.trim_start().len();
-                let content_offset =
-                    phase1_text_len(&line[..leading_len]) + phase1_markup_len(open_tag);
-                fragment.push_str(&line[..leading_len]);
-                let open_tag = chapter_id
-                    .map(|id| inject_kobo_id(open_tag, &id))
-                    .unwrap_or_else(|| open_tag.clone());
                 // Java: インライン字下げ注記でも字下げブロック継続時は前ブロックを閉じる
                 if note.contains("字下げ")
                     && blocks.iter().any(OpenBlock::is_indent)
@@ -1762,85 +1569,320 @@ fn render_lines<'a>(
                     };
                     fragment.push_str(&close);
                 }
-                fragment.push_str(&open_tag);
-                fragment.push_str(&convert_inline_at(
-                    rest.trim_start(),
-                    config,
-                    in_yoko,
-                    content_offset,
-                ));
-                fragment.push_str(close_tag);
-                fragment.push('\n');
-            }
-            continue;
-        }
-        if let Some(open_tag) = config.block_open_tags.get(note) {
-            output_count += 1;
-            if note.contains("横組み") {
-                in_yoko = true;
-            }
-            let content_offset = phase1_markup_len(open_tag);
-            let open_tag = chapter_id
-                .map(|id| inject_kobo_id(open_tag, &id))
-                .unwrap_or_else(|| open_tag.to_owned());
-            let rest_trimmed = rest.trim();
-            // 同一行クローズ（merge_same_line_block_pieces で結合された片）:
-            // Java は行全体を1バッファで処理し、行頭空白＋開タグ＋内容＋閉タグ
-            // を 1 行に出力する（<p> は付けない）。
-            if !rest_trimmed.is_empty()
-                && let Some(close_note) = config
-                    .block_close_tags
-                    .keys()
-                    .find(|close_note| rest_trimmed.ends_with(&format!("［＃{close_note}］")))
-            {
-                let marker_len = format!("［＃{close_note}］").len();
-                let content = rest_trimmed[..rest_trimmed.len() - marker_len].trim_end();
+                // Java: 注記前の行頭空白（leading）は convertEscapedText で無トリム出力される
                 let leading_len = line.len() - line.trim_start().len();
+                let content_offset =
+                    phase1_text_len(&line[..leading_len]) + phase1_markup_len(open_tag);
+                let open_tag = chapter_id
+                    .map(|id| inject_kobo_id(open_tag, &id))
+                    .unwrap_or_else(|| open_tag.clone());
                 fragment.push_str(&line[..leading_len]);
                 fragment.push_str(&open_tag);
-                fragment.push_str(&convert_inline_at(
-                    content,
-                    config,
-                    in_yoko,
-                    phase1_text_len(&line[..leading_len]) + content_offset,
-                ));
-                fragment.push_str(config.block_close_tags.get(close_note).unwrap());
+                fragment.push_str(&convert_inline_at(rest, config, in_yoko, content_offset));
+                fragment.push_str(close_tag);
                 fragment.push('\n');
-                if close_note.contains("横組み終わり") {
-                    in_yoko = false;
+                continue;
+            }
+
+            if let Some((note, rest)) = heading_note_at_start(line)
+                && rest.trim().is_empty()
+            {
+                let closes_generated = matches!(blocks.last(), Some(OpenBlock::Generated { .. }))
+                    && is_indent_close_note(note);
+                if closes_generated {
+                    if let Some(OpenBlock::Generated { close_tag, .. }) = blocks.pop() {
+                        output_count += 1;
+                        let leading_len = line.len() - line.trim_start().len();
+                        fragment.push_str(&line[..leading_len]);
+                        fragment.push_str(&close_tag);
+                        fragment.push('\n');
+                    }
+                    continue;
+                }
+
+                let closes_configured = matches!(blocks.last(), Some(OpenBlock::Configured { .. }));
+                if closes_configured && let Some(close_tag) = config.block_close_tags.get(note) {
+                    output_count += 1;
+                    if note.contains("横組み終わり") {
+                        in_yoko = false;
+                    }
+                    let leading_len = line.len() - line.trim_start().len();
+                    fragment.push_str(&line[..leading_len]);
+                    fragment.push_str(close_tag);
+                    fragment.push('\n');
+                    if close_tag == "</span>" && image_wrapper_is_open(&fragment) {
+                        fragment.push_str("</span>");
+                        fragment.push('\n');
+                    }
+                    blocks.pop();
+                    continue;
+                }
+                if let Some((open_tag, close_tag)) = generated_indent_block(note) {
+                    output_count += 1;
+                    let leading_len = line.len() - line.trim_start().len();
+                    // Java: 字下げブロック継続時は前の字下げブロックを閉じて同じ行で開く
+                    if note.contains("字下げ")
+                        && blocks.iter().any(OpenBlock::is_indent)
+                        && let Some(OpenBlock::Generated {
+                            close_tag: previous,
+                            ..
+                        }) = blocks.pop()
+                    {
+                        fragment.push_str(&line[..leading_len]);
+                        fragment.push_str(&previous);
+                        fragment.push_str(&open_tag);
+                    } else {
+                        fragment.push_str(&line[..leading_len]);
+                        fragment.push_str(&open_tag);
+                    }
+                    fragment.push('\n');
+                    blocks.push(OpenBlock::Generated {
+                        close_tag,
+                        indent: note.contains("字下げ"),
+                    });
+                    continue;
+                }
+
+                if let Some(open_tag) = config.block_open_tags.get(note) {
+                    output_count += 1;
+                    let leading_len = line.len() - line.trim_start().len();
+                    // Java: 字下げブロック継続時は前の字下げブロックを閉じて同じ行で開く
+                    if note.contains("字下げ")
+                        && blocks.iter().any(OpenBlock::is_indent)
+                        && let Some(OpenBlock::Configured {
+                            fallback_close_tag, ..
+                        }) = blocks.pop()
+                    {
+                        fragment.push_str(&line[..leading_len]);
+                        fragment.push_str(&fallback_close_tag);
+                        fragment.push_str(open_tag);
+                    } else {
+                        fragment.push_str(&line[..leading_len]);
+                        fragment.push_str(open_tag);
+                    }
+                    fragment.push('\n');
+                    blocks.push(OpenBlock::Configured {
+                        fallback_close_tag: fallback_close_tag(open_tag),
+                        indent: note.contains("字下げ"),
+                    });
+                    continue;
+                }
+                if let Some(tag) = config.block_single_tags.get(note) {
+                    output_count += 1;
+                    let leading_len = line.len() - line.trim_start().len();
+                    fragment.push_str(&line[..leading_len]);
+                    fragment.push_str(tag);
+                    fragment.push('\n');
+                    continue;
+                }
+                if let Some((open_tag, close_tag)) = config.block_inline_tags.get(note) {
+                    pending_config_heading = Some((open_tag.clone(), close_tag.clone()));
+                    continue;
+                }
+            }
+            if !blocks.is_empty() {
+                append_block_line(
+                    &mut fragment,
+                    line,
+                    config,
+                    &mut output_count,
+                    chapter_id.as_deref(),
+                    page_break_chapter.unwrap_or(false),
+                    in_yoko,
+                    &mut empty_paragraphs,
+                );
+                continue;
+            }
+        }
+
+        if let Some(note) = page_break_note(trimmed)
+            && let Some(close_tag) = config.block_close_tags.get(note)
+        {
+            output_count += 1;
+            fragment.push_str(close_tag);
+            fragment.push('\n');
+            continue;
+        }
+
+        if let Some((note, rest)) = heading_note_at_start(line) {
+            if let Some(spec) = heading_spec(note) {
+                let content = heading_content(note, rest);
+                if content.trim().is_empty() {
+                    // Java: an empty heading note emits the empty heading tag
+                    // on its own line; the next line is a normal paragraph.
+                    append_heading(
+                        &mut fragment,
+                        spec,
+                        "",
+                        config,
+                        &mut output_count,
+                        chapter_id.as_deref(),
+                        in_yoko,
+                    );
+                } else {
+                    // Java: 行頭の全角/半角空白は見出しタグの前に出力される
+                    let leading_len = line.len() - line.trim_start().len();
+                    fragment.push_str(&line[..leading_len]);
+                    append_heading(
+                        &mut fragment,
+                        spec,
+                        content,
+                        config,
+                        &mut output_count,
+                        chapter_id.as_deref(),
+                        in_yoko,
+                    );
                 }
                 continue;
             }
-            fragment.push_str(&open_tag);
-            if !rest_trimmed.is_empty() {
-                fragment.push_str(&convert_inline_at(
-                    rest_trimmed,
-                    config,
-                    in_yoko,
-                    content_offset,
-                ));
-                fragment.push('\n');
-            } else {
-                fragment.push('\n');
+            if let Some((open_tag, close_tag)) = generated_indent_block(note) {
+                output_count += 1;
+                let content_offset = phase1_markup_len(&open_tag);
+                let open_tag = chapter_id
+                    .map(|id| inject_kobo_id(&open_tag, &id))
+                    .unwrap_or(open_tag);
+                fragment.push_str(&open_tag);
+                if !rest.trim().is_empty() {
+                    fragment.push_str(&convert_inline_at(
+                        rest.trim_start(),
+                        config,
+                        in_yoko,
+                        content_offset,
+                    ));
+                    fragment.push('\n');
+                } else {
+                    fragment.push('\n');
+                }
+                blocks.push(OpenBlock::Generated {
+                    close_tag,
+                    indent: false,
+                });
+                continue;
             }
-            blocks.push(OpenBlock::Configured {
-                fallback_close_tag: fallback_close_tag(&open_tag),
-                indent: note.contains("字下げ"),
-            });
-            continue;
+            if let Some(tag) = config.block_single_tags.get(note) {
+                output_count += 1;
+                let content_offset = phase1_markup_len(tag);
+                let tag = chapter_id
+                    .map(|id| inject_kobo_id(tag, &id))
+                    .unwrap_or_else(|| tag.to_owned());
+                fragment.push_str(&tag);
+                if !rest.trim().is_empty() {
+                    fragment.push_str(&convert_inline_at(
+                        rest.trim_start(),
+                        config,
+                        in_yoko,
+                        content_offset,
+                    ));
+                }
+                fragment.push('\n');
+                continue;
+            }
+            if let Some((open_tag, close_tag)) = config.block_inline_tags.get(note) {
+                if rest.trim().is_empty() {
+                    pending_config_heading = Some((open_tag.clone(), close_tag.clone()));
+                } else {
+                    output_count += 1;
+                    // Java: 行頭の全角/半角空白はブロック開始タグの前に出力される
+                    let leading_len = line.len() - line.trim_start().len();
+                    let content_offset =
+                        phase1_text_len(&line[..leading_len]) + phase1_markup_len(open_tag);
+                    fragment.push_str(&line[..leading_len]);
+                    let open_tag = chapter_id
+                        .map(|id| inject_kobo_id(open_tag, &id))
+                        .unwrap_or_else(|| open_tag.clone());
+                    // Java: インライン字下げ注記でも字下げブロック継続時は前ブロックを閉じる
+                    if note.contains("字下げ")
+                        && blocks.iter().any(OpenBlock::is_indent)
+                        && let Some(block) = blocks.pop()
+                    {
+                        let close = match block {
+                            OpenBlock::Generated { close_tag, .. } => close_tag,
+                            OpenBlock::Configured {
+                                fallback_close_tag, ..
+                            } => fallback_close_tag,
+                        };
+                        fragment.push_str(&close);
+                    }
+                    fragment.push_str(&open_tag);
+                    fragment.push_str(&convert_inline_at(
+                        rest.trim_start(),
+                        config,
+                        in_yoko,
+                        content_offset,
+                    ));
+                    fragment.push_str(close_tag);
+                    fragment.push('\n');
+                }
+                continue;
+            }
+            if let Some(open_tag) = config.block_open_tags.get(note) {
+                output_count += 1;
+                if note.contains("横組み") {
+                    in_yoko = true;
+                }
+                let content_offset = phase1_markup_len(open_tag);
+                let open_tag = chapter_id
+                    .map(|id| inject_kobo_id(open_tag, &id))
+                    .unwrap_or_else(|| open_tag.to_owned());
+                let rest_trimmed = rest.trim();
+                // 同一行クローズ（merge_same_line_block_pieces で結合された片）:
+                // Java は行全体を1バッファで処理し、行頭空白＋開タグ＋内容＋閉タグ
+                // を 1 行に出力する（<p> は付けない）。
+                if !rest_trimmed.is_empty()
+                    && let Some(close_note) = config
+                        .block_close_tags
+                        .keys()
+                        .find(|close_note| rest_trimmed.ends_with(&format!("［＃{close_note}］")))
+                {
+                    let marker_len = format!("［＃{close_note}］").len();
+                    let content = rest_trimmed[..rest_trimmed.len() - marker_len].trim_end();
+                    let leading_len = line.len() - line.trim_start().len();
+                    fragment.push_str(&line[..leading_len]);
+                    fragment.push_str(&open_tag);
+                    fragment.push_str(&convert_inline_at(
+                        content,
+                        config,
+                        in_yoko,
+                        phase1_text_len(&line[..leading_len]) + content_offset,
+                    ));
+                    fragment.push_str(config.block_close_tags.get(close_note).unwrap());
+                    fragment.push('\n');
+                    if close_note.contains("横組み終わり") {
+                        in_yoko = false;
+                    }
+                    continue;
+                }
+                fragment.push_str(&open_tag);
+                if !rest_trimmed.is_empty() {
+                    fragment.push_str(&convert_inline_at(
+                        rest_trimmed,
+                        config,
+                        in_yoko,
+                        content_offset,
+                    ));
+                    fragment.push('\n');
+                } else {
+                    fragment.push('\n');
+                }
+                blocks.push(OpenBlock::Configured {
+                    fallback_close_tag: fallback_close_tag(&open_tag),
+                    indent: note.contains("字下げ"),
+                });
+                continue;
+            }
         }
+
+        append_line(
+            &mut fragment,
+            line,
+            config,
+            &mut output_count,
+            chapter_id.as_deref(),
+            page_break_chapter.unwrap_or(false),
+            in_yoko,
+            &mut empty_paragraphs,
+        );
     }
-    
-    append_line(
-        &mut fragment,
-        line,
-        config,
-        &mut output_count,
-        chapter_id.as_deref(),
-        page_break_chapter.unwrap_or(false),
-        in_yoko,
-        &mut empty_paragraphs,
-    ); }
 
     while let Some(block) = blocks.pop() {
         match block {
@@ -2037,15 +2079,33 @@ fn split_block_notes(line: &str, markers: &[String]) -> Vec<String> {
 /// isBlockTag 判定で <p> を付けずに 1 行出力する（例: `　　　<div
 /// class="font-1em30">あ１</div>`）。Rust は行を分割して各片を独立処理
 /// するため、この結合で 1 行化を再現する。
-fn merge_same_line_block_pieces(pieces: Vec<(usize, String)>, config: &AozoraConfig) -> Vec<(usize, String)> {
+fn merge_same_line_block_pieces(
+    pieces: Vec<(usize, String)>,
+    config: &AozoraConfig,
+) -> Vec<(usize, String)> {
     let mut merged = Vec::with_capacity(pieces.len());
     let mut pieces = pieces.into_iter();
     while let Some((line_index, mut piece)) = pieces.next() {
-        let is_open_only = piece.trim().strip_prefix("［＃").and_then(|value| value.strip_suffix('］')).is_some_and(|note| config.block_open_tags.contains_key(note));
-        let combine = is_open_only && match pieces.as_slice() {
-            [(content_line, content), (close_line, close), ..] => *content_line == line_index && *close_line == line_index && !content.trim().is_empty() && !content.trim().starts_with("［＃") && close.trim().strip_prefix("［＃").and_then(|value| value.strip_suffix('］')).is_some_and(|note| config.block_close_tags.contains_key(note)),
-            _ => false,
-        };
+        let is_open_only = piece
+            .trim()
+            .strip_prefix("［＃")
+            .and_then(|value| value.strip_suffix('］'))
+            .is_some_and(|note| config.block_open_tags.contains_key(note));
+        let combine = is_open_only
+            && match pieces.as_slice() {
+                [(content_line, content), (close_line, close), ..] => {
+                    *content_line == line_index
+                        && *close_line == line_index
+                        && !content.trim().is_empty()
+                        && !content.trim().starts_with("［＃")
+                        && close
+                            .trim()
+                            .strip_prefix("［＃")
+                            .and_then(|value| value.strip_suffix('］'))
+                            .is_some_and(|note| config.block_close_tags.contains_key(note))
+                }
+                _ => false,
+            };
         if combine {
             piece.push_str(&pieces.next().expect("content was inspected").1);
             piece.push_str(&pieces.next().expect("closing note was inspected").1);

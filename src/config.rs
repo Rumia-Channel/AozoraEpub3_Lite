@@ -776,7 +776,10 @@ impl AozoraConfig {
         bytes: Vec<u8>,
     ) -> Result<(), ConfigError> {
         let path = Path::new(file_name);
-        let stem = path.file_stem().and_then(|value| value.to_str()).unwrap_or_default();
+        let stem = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
         let class = stem.to_ascii_lowercase();
         let mut parts = class.split('-');
         let is_code = |part: &str| {
@@ -797,7 +800,8 @@ impl AozoraConfig {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("invalid GlyphWiki font filename: {file_name}"),
-            ).into());
+            )
+            .into());
         }
         self.gaiji_font_bytes.insert(
             class,

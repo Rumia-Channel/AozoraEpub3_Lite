@@ -8,6 +8,9 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_AUDIT_VERSION: "0.22.1"
+
 jobs:
   validate:
     name: Validate release tag
@@ -16,7 +19,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Validate tag matches Cargo.toml version
         id: version
@@ -38,9 +41,20 @@ jobs:
           $isPrerelease = $tag -match "^[^+]*-"
           "prerelease=$($isPrerelease.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-audit --locked --version "$CARGO_AUDIT_VERSION"
+      - run: cargo audit --deny warnings
+
   build:
     name: Build ${{ matrix.name }}
-    needs: validate
+    needs:
+      - validate
+      - audit
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -83,7 +97,7 @@ jobs:
             binary: AozoraEpub3_Lite
             target: aarch64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -101,7 +115,7 @@ jobs:
 
       - name: Upload unsigned Windows binary
         if: matrix.platform == 'win'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: unsigned-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/${{ matrix.binary }}
@@ -124,7 +138,7 @@ jobs:
 
       - name: Upload release asset
         if: matrix.platform != 'win'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.package.outputs.archive_name }}
           path: ${{ steps.package.outputs.archive_path }}
@@ -138,10 +152,10 @@ jobs:
     runs-on: windows-2025
     environment: CodeSining
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Download unsigned binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: unsigned-*
           path: unsigned
@@ -177,7 +191,7 @@ jobs:
               -OutputDir "dist"
           }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows-assets
           path: dist
@@ -191,7 +205,7 @@ jobs:
       - sign-windows
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: release-assets
           merge-multiple: true

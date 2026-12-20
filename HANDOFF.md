@@ -949,3 +949,35 @@ v0.2.0 以降の修正をまとめたパッチリリース。`Cargo.toml` / `Car
   他 5 アセットはワークフローでビルド・添付成功を確認 (ローカル実行は未実施)。
 - 補足: Release とは別の Platform portability (run `50624535741`、develop push) は
   既存の `cargo fmt --all -- --check` 差分で failure。clippy・テスト・ビルドは成功。
+
+## 2026-12-20: zip 9.10 への更新と v0.2.2 リリース
+
+`cargo audit` で検出された `zip` 6.0.0 の脆弱性 7 件 (RUSTSEC-2026-0367 /
+0368 / 0369 / 0429 / 0545 / 0547 / 0548) を解消するパッチリリース。
+
+### 変更点
+
+- `zip` を 6.0.0 から 9.10.0 (`deflate-flate2-zlib-rs`) へ更新。ZIP 生成・読み出しの
+  出力内容は従来と同じで、テスト側は `ZipFile::name()` / `file_names()` の
+  `Result<Cow<str>, ZipError>` 化に追従した。
+- `pin-project-lite` 0.2.17 (yank) を 0.2.19 へ更新。`cargo audit --deny warnings` が
+  警告なしで通る。
+- `cargo fmt --all` を適用し、Platform portability の fmt failure を解消。
+- GitHub Actions の Node.js 20 警告を解消するため、`actions/checkout` を v5、
+  `upload-artifact` を v6、`download-artifact` を v7 へ更新。
+- Platform portability と Release に `cargo-audit` 0.22.1 の脆弱性検査を追加。
+  監査で脆弱性・警告があれば CI / リリースを失敗させる。
+- 検証: `cargo test --all --all-features` (238 passed / 1 ignored)、
+  `cargo test --no-default-features --test cli_config --test streaming`、
+  `cargo clippy --all-targets --all-features -- -D warnings`、wasm32 チェック、
+  `cargo fmt --all -- --check`、`cargo audit --deny warnings` がすべて成功。
+
+### リリース手順
+
+- `develop` にリリースコミットを作成し、`master` へ `--no-ff` でマージ。
+- `master` のマージコミットに注釈付きタグ `v0.2.2` を付け、`develop` / `master` /
+  タグを `origin` へ push。タグ push で Release ワークフローが起動する。
+
+### リリース結果
+
+- 記録はリリース後に追記する。

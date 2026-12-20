@@ -1,7 +1,13 @@
 use super::{AnimationTransform, ImageError, ImageOptions};
-use image::codecs::{gif::{GifDecoder, GifEncoder, Repeat}, png::PngDecoder, webp::{WebPDecoder, WebPEncoder}};
-use image::{AnimationDecoder, DynamicImage, ExtendedColorType, Frame, Frames, ImageEncoder, ImageFormat};
+use image::codecs::{
+    gif::{GifDecoder, GifEncoder, Repeat},
+    png::PngDecoder,
+    webp::{WebPDecoder, WebPEncoder},
+};
 use image::metadata::LoopCount;
+use image::{
+    AnimationDecoder, DynamicImage, ExtendedColorType, Frame, Frames, ImageEncoder, ImageFormat,
+};
 use std::io::Cursor;
 
 fn decode(error: impl std::fmt::Display) -> ImageError {
@@ -43,7 +49,11 @@ fn frames(data: &[u8], format: ImageFormat) -> Result<Option<(Frames<'_>, LoopCo
 // A native whole-value boundary: the result is deliberately a complete encoded
 // image. Only auto-margin needs a pixel analysis pass; ordinary transforms
 // decode each composited frame once.
-pub(super) fn process(data: &[u8], format: ImageFormat, options: ImageOptions) -> Result<Option<Vec<u8>>, ImageError> {
+pub(super) fn process(
+    data: &[u8],
+    format: ImageFormat,
+    options: ImageOptions,
+) -> Result<Option<Vec<u8>>, ImageError> {
     let Some((mut input, loops)) = frames(data, format)? else {
         return Ok(None);
     };
@@ -56,21 +66,29 @@ pub(super) fn process(data: &[u8], format: ImageFormat, options: ImageOptions) -
     let analyze_margins = options.auto_margin_limit_h > 0 || options.auto_margin_limit_v > 0;
     if analyze_margins {
         if separate_default {
-            let fallback = image::load_from_memory_with_format(data, ImageFormat::Png).map_err(decode)?;
+            let fallback =
+                image::load_from_memory_with_format(data, ImageFormat::Png).map_err(decode)?;
             plan.observe(&fallback)?;
         }
         let mut observed = 0u32;
         for frame in input {
             let frame = frame.map_err(decode)?;
             plan.observe(&DynamicImage::ImageRgba8(frame.into_buffer()))?;
-            observed = observed.checked_add(1).ok_or(ImageError::InvalidDimensions)?;
+            observed = observed
+                .checked_add(1)
+                .ok_or(ImageError::InvalidDimensions)?;
         }
         if observed == 0 || (format == ImageFormat::Png && observed != count) {
             return Err(decode("animation frame count does not match its header"));
         }
-        input = frames(data, format)?.ok_or_else(|| decode("animation disappeared"))?.0;
+        input = frames(data, format)?
+            .ok_or_else(|| decode("animation disappeared"))?
+            .0;
     }
-    let first = input.next().ok_or_else(|| decode("animation contains no frames"))?.map_err(decode)?;
+    let first = input
+        .next()
+        .ok_or_else(|| decode("animation contains no frames"))?
+        .map_err(decode)?;
     let delay = first.delay();
     let source = DynamicImage::ImageRgba8(first.into_buffer());
     if !analyze_margins {
@@ -85,23 +103,34 @@ pub(super) fn process(data: &[u8], format: ImageFormat, options: ImageOptions) -
             let mut encoder = png::Encoder::new(&mut output, width, height);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_depth(png::BitDepth::Eight);
-            encoder.set_animated(count, loop_number(loops)).map_err(encode)?;
+            encoder
+                .set_animated(count, loop_number(loops))
+                .map_err(encode)?;
             encoder.set_sep_def_img(separate_default).map_err(encode)?;
             let mut writer = encoder.write_header().map_err(encode)?;
             if separate_default {
-                let fallback = image::load_from_memory_with_format(data, ImageFormat::Png).map_err(decode)?;
+                let fallback =
+                    image::load_from_memory_with_format(data, ImageFormat::Png).map_err(decode)?;
                 let fallback = plan.apply(fallback)?.into_rgba8();
                 writer.write_image_data(fallback.as_raw()).map_err(encode)?;
             }
-            for frame in std::iter::once(Ok(first)).chain(input.map(|frame| transform(frame.map_err(decode)?, &plan))) {
+            for frame in std::iter::once(Ok(first))
+                .chain(input.map(|frame| transform(frame.map_err(decode)?, &plan)))
+            {
                 let frame = frame?;
                 let (numerator, denominator) = png_delay(frame.delay())?;
-                writer.set_frame_delay(numerator, denominator).map_err(encode)?;
+                writer
+                    .set_frame_delay(numerator, denominator)
+                    .map_err(encode)?;
                 // Decoders return composited canvases. Source+None preserves the
                 // result of every original blend/disposal operation exactly.
                 writer.set_blend_op(png::BlendOp::Source).map_err(encode)?;
-                writer.set_dispose_op(png::DisposeOp::None).map_err(encode)?;
-                writer.write_image_data(frame.buffer().as_raw()).map_err(encode)?;
+                writer
+                    .set_dispose_op(png::DisposeOp::None)
+                    .map_err(encode)?;
+                writer
+                    .write_image_data(frame.buffer().as_raw())
+                    .map_err(encode)?;
             }
             writer.finish().map_err(encode)?;
         }
@@ -109,20 +138,30 @@ pub(super) fn process(data: &[u8], format: ImageFormat, options: ImageOptions) -
             let mut writer = GifEncoder::new(&mut output);
             let repeat = match loops {
                 LoopCount::Infinite => Repeat::Infinite,
-                LoopCount::Finite(value) => Repeat::Finite(u16::try_from(value.get()).map_err(encode)?),
+                LoopCount::Finite(value) => {
+                    Repeat::Finite(u16::try_from(value.get()).map_err(encode)?)
+                }
             };
             writer.set_repeat(repeat).map_err(encode)?;
             writer.encode_frame(first).map_err(encode)?;
             for frame in input {
-                writer.encode_frame(transform(frame.map_err(decode)?, &plan)?).map_err(encode)?;
+                writer
+                    .encode_frame(transform(frame.map_err(decode)?, &plan)?)
+                    .map_err(encode)?;
             }
         }
         ImageFormat::WebP => {
             output.extend_from_slice(b"RIFF\0\0\0\0WEBP");
             let mut extended = [0u8; 10];
             extended[0] = 0x12; // animation and alpha
-            put_u24(&mut extended[4..7], width.checked_sub(1).ok_or(ImageError::InvalidDimensions)?)?;
-            put_u24(&mut extended[7..10], height.checked_sub(1).ok_or(ImageError::InvalidDimensions)?)?;
+            put_u24(
+                &mut extended[4..7],
+                width.checked_sub(1).ok_or(ImageError::InvalidDimensions)?,
+            )?;
+            put_u24(
+                &mut extended[7..10],
+                height.checked_sub(1).ok_or(ImageError::InvalidDimensions)?,
+            )?;
             riff_chunk(&mut output, b"VP8X", &extended)?;
             let mut animation = [0u8; 6];
             let loops = u16::try_from(loop_number(loops)).map_err(encode)?;
@@ -132,7 +171,13 @@ pub(super) fn process(data: &[u8], format: ImageFormat, options: ImageOptions) -
             for frame in input {
                 webp_frame(&mut output, transform(frame.map_err(decode)?, &plan)?)?;
             }
-            let length = u32::try_from(output.len().checked_sub(8).ok_or(ImageError::InvalidDimensions)?).map_err(encode)?;
+            let length = u32::try_from(
+                output
+                    .len()
+                    .checked_sub(8)
+                    .ok_or(ImageError::InvalidDimensions)?,
+            )
+            .map_err(encode)?;
             output[4..8].copy_from_slice(&length.to_le_bytes());
         }
         _ => unreachable!("frames only exposes animated formats"),
@@ -142,7 +187,9 @@ pub(super) fn process(data: &[u8], format: ImageFormat, options: ImageOptions) -
 
 fn transform(frame: Frame, plan: &AnimationTransform) -> Result<Frame, ImageError> {
     let delay = frame.delay();
-    let image = plan.apply(DynamicImage::ImageRgba8(frame.into_buffer()))?.into_rgba8();
+    let image = plan
+        .apply(DynamicImage::ImageRgba8(frame.into_buffer()))?
+        .into_rgba8();
     Ok(Frame::from_parts(image, 0, 0, delay))
 }
 
@@ -158,7 +205,10 @@ fn png_delay(delay: image::Delay) -> Result<(u16, u16), ImageError> {
     let numerator = u64::from(numerator);
     let denominator = u64::from(denominator) * 1000;
     let divisor = gcd(numerator, denominator);
-    Ok((u16::try_from(numerator / divisor).map_err(encode)?, u16::try_from(denominator / divisor).map_err(encode)?))
+    Ok((
+        u16::try_from(numerator / divisor).map_err(encode)?,
+        u16::try_from(denominator / divisor).map_err(encode)?,
+    ))
 }
 
 fn gcd(mut left: u64, mut right: u64) -> u64 {
@@ -169,12 +219,20 @@ fn gcd(mut left: u64, mut right: u64) -> u64 {
 }
 
 fn png_animation_info(data: &[u8]) -> Result<(u32, bool), ImageError> {
-    let reader = png::Decoder::new(Cursor::new(data)).read_info().map_err(decode)?;
-    let animation = reader.info().animation_control().ok_or_else(|| decode("PNG animation control missing"))?;
+    let reader = png::Decoder::new(Cursor::new(data))
+        .read_info()
+        .map_err(decode)?;
+    let animation = reader
+        .info()
+        .animation_control()
+        .ok_or_else(|| decode("PNG animation control missing"))?;
     if animation.num_frames == 0 {
         return Err(decode("PNG animation contains no frames"));
     }
-    Ok((animation.num_frames, reader.info().frame_control().is_none()))
+    Ok((
+        animation.num_frames,
+        reader.info().frame_control().is_none(),
+    ))
 }
 
 fn put_u24(output: &mut [u8], value: u32) -> Result<(), ImageError> {
@@ -187,8 +245,12 @@ fn put_u24(output: &mut [u8], value: u32) -> Result<(), ImageError> {
 
 fn riff_chunk(output: &mut Vec<u8>, kind: &[u8; 4], bytes: &[u8]) -> Result<(), ImageError> {
     let length = u32::try_from(bytes.len()).map_err(encode)?;
-    let final_length = output.len().checked_add(8).and_then(|length| length.checked_add(bytes.len()))
-        .and_then(|length| length.checked_add(bytes.len() % 2)).ok_or(ImageError::InvalidDimensions)?;
+    let final_length = output
+        .len()
+        .checked_add(8)
+        .and_then(|length| length.checked_add(bytes.len()))
+        .and_then(|length| length.checked_add(bytes.len() % 2))
+        .ok_or(ImageError::InvalidDimensions)?;
     u32::try_from(final_length).map_err(encode)?;
     output.extend_from_slice(kind);
     output.extend_from_slice(&length.to_le_bytes());
@@ -202,7 +264,14 @@ fn riff_chunk(output: &mut Vec<u8>, kind: &[u8; 4], bytes: &[u8]) -> Result<(), 
 fn webp_frame(output: &mut Vec<u8>, frame: Frame) -> Result<(), ImageError> {
     let mut still = Vec::new();
     let image = frame.buffer();
-    WebPEncoder::new_lossless(&mut still).write_image(image.as_raw(), image.width(), image.height(), ExtendedColorType::Rgba8).map_err(encode)?;
+    WebPEncoder::new_lossless(&mut still)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            ExtendedColorType::Rgba8,
+        )
+        .map_err(encode)?;
     if still.get(..4) != Some(b"RIFF") || still.get(8..12) != Some(b"WEBP") {
         return Err(encode("invalid encoded WebP frame"));
     }
@@ -211,14 +280,31 @@ fn webp_frame(output: &mut Vec<u8>, frame: Frame) -> Result<(), ImageError> {
         return Err(encode("WebP frame delay is not an integer millisecond"));
     }
     let mut header = [0u8; 16];
-    put_u24(&mut header[6..9], image.width().checked_sub(1).ok_or(ImageError::InvalidDimensions)?)?;
-    put_u24(&mut header[9..12], image.height().checked_sub(1).ok_or(ImageError::InvalidDimensions)?)?;
+    put_u24(
+        &mut header[6..9],
+        image
+            .width()
+            .checked_sub(1)
+            .ok_or(ImageError::InvalidDimensions)?,
+    )?;
+    put_u24(
+        &mut header[9..12],
+        image
+            .height()
+            .checked_sub(1)
+            .ok_or(ImageError::InvalidDimensions)?,
+    )?;
     put_u24(&mut header[12..15], numerator / denominator)?;
     header[15] = 0x02; // replace the complete composited canvas, retain for next frame
-    let payload_length = 16usize.checked_add(still.len() - 12).ok_or(ImageError::InvalidDimensions)?;
+    let payload_length = 16usize
+        .checked_add(still.len() - 12)
+        .ok_or(ImageError::InvalidDimensions)?;
     let payload_length = u32::try_from(payload_length).map_err(encode)?;
-    let final_length = output.len().checked_add(8 + payload_length as usize)
-        .and_then(|length| length.checked_add(payload_length as usize % 2)).ok_or(ImageError::InvalidDimensions)?;
+    let final_length = output
+        .len()
+        .checked_add(8 + payload_length as usize)
+        .and_then(|length| length.checked_add(payload_length as usize % 2))
+        .ok_or(ImageError::InvalidDimensions)?;
     u32::try_from(final_length).map_err(encode)?;
     output.extend_from_slice(b"ANMF");
     output.extend_from_slice(&payload_length.to_le_bytes());
@@ -237,8 +323,12 @@ mod tests {
     use image::{Delay, Rgba, RgbaImage};
 
     fn frame(color: [u8; 4], milliseconds: u32) -> Frame {
-        Frame::from_parts(RgbaImage::from_pixel(4, 2, Rgba(color)), 0, 0,
-            Delay::from_numer_denom_ms(milliseconds, 1))
+        Frame::from_parts(
+            RgbaImage::from_pixel(4, 2, Rgba(color)),
+            0,
+            0,
+            Delay::from_numer_denom_ms(milliseconds, 1),
+        )
     }
 
     #[test]
@@ -250,7 +340,9 @@ mod tests {
             encoder.encode_frame(frame([255, 0, 0, 255], 70)).unwrap();
             encoder.encode_frame(frame([0, 0, 255, 255], 130)).unwrap();
         }
-        let output = super::super::process(&source, "image/gif", &IniSettings::default(), false, 90).unwrap();
+        let output =
+            super::super::process(&source, "image/gif", &IniSettings::default(), false, 90)
+                .unwrap();
         let decoder = GifDecoder::new(Cursor::new(output)).unwrap();
         assert!(matches!(decoder.loop_count(), LoopCount::Finite(value) if value.get() == 3));
         let mut frames = decoder.into_frames();
@@ -276,7 +368,9 @@ mod tests {
         webp_frame(&mut source, frame([70, 100, 20, 192], 125)).unwrap();
         let size = (source.len() - 8) as u32;
         source[4..8].copy_from_slice(&size.to_le_bytes());
-        let output = super::super::process(&source, "image/webp", &IniSettings::default(), false, 90).unwrap();
+        let output =
+            super::super::process(&source, "image/webp", &IniSettings::default(), false, 90)
+                .unwrap();
         let decoder = WebPDecoder::new(Cursor::new(output)).unwrap();
         assert!(decoder.has_animation());
         assert!(matches!(decoder.loop_count(), LoopCount::Finite(value) if value.get() == 2));

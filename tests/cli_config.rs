@@ -286,11 +286,7 @@ fn cli_config_dir_gaiji_font_overrides_bundled_bytes() {
     fs::write(&input, "本文\n※［＃濁点付き平仮名え］\n").unwrap();
     fs::write(&preset, "DakutenType=2\n").unwrap();
     // An explicit --config-dir font replaces the bundled bytes of the same class.
-    fs::write(
-        gaiji_dir.join("u3048-u3099.ttf"),
-        b"override dakuten font",
-    )
-    .unwrap();
+    fs::write(gaiji_dir.join("u3048-u3099.ttf"), b"override dakuten font").unwrap();
 
     let status = Command::new(env!("CARGO_BIN_EXE_AozoraEpub3_Lite"))
         .args([
@@ -358,7 +354,7 @@ fn cli_without_bundled_fonts_emits_no_gaiji_entry() {
     assert!(
         !archive
             .file_names()
-            .any(|name| name.starts_with("item/gaiji/")),
+            .any(|name| name.unwrap().starts_with("item/gaiji/")),
         "unexpected gaiji entry without bundled or external fonts"
     );
     let mut section = String::new();

@@ -232,7 +232,8 @@ pub fn detect_meta_with_page_breaks(
     publisher_first: bool,
     page_breaks: &BTreeSet<String>,
 ) -> BookMeta {
-    let mut scanner = MetadataScanner::with_page_breaks(title_type, publisher_first, page_breaks.clone());
+    let mut scanner =
+        MetadataScanner::with_page_breaks(title_type, publisher_first, page_breaks.clone());
     for line in input.lines() {
         scanner.push_converted_line(line);
         if scanner.is_complete() {
@@ -256,13 +257,25 @@ pub struct MetadataScanner {
 
 impl MetadataScanner {
     pub fn new(title_type: TitleType, publisher_first: bool) -> Self {
-        Self::with_page_breaks(title_type, publisher_first,
-            DEFAULT_PAGE_BREAK_NOTES.iter().map(|note| (*note).to_owned()).collect())
+        Self::with_page_breaks(
+            title_type,
+            publisher_first,
+            DEFAULT_PAGE_BREAK_NOTES
+                .iter()
+                .map(|note| (*note).to_owned())
+                .collect(),
+        )
     }
 
-    pub fn with_page_breaks(title_type: TitleType, publisher_first: bool, page_breaks: BTreeSet<String>) -> Self {
+    pub fn with_page_breaks(
+        title_type: TitleType,
+        publisher_first: bool,
+        page_breaks: BTreeSet<String>,
+    ) -> Self {
         Self {
-            title_type, publisher_first, page_breaks,
+            title_type,
+            publisher_first,
+            page_breaks,
             slots: Default::default(),
             start: None,
             first_comment_line: None,
@@ -319,8 +332,13 @@ impl MetadataScanner {
 
     pub fn finish(self) -> BookMeta {
         match self.start {
-            Some(start) => set_meta_info(self.title_type, self.publisher_first, &self.slots,
-                start, self.first_comment_line),
+            Some(start) => set_meta_info(
+                self.title_type,
+                self.publisher_first,
+                &self.slots,
+                start,
+                self.first_comment_line,
+            ),
             None => BookMeta::default(),
         }
     }

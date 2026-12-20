@@ -37,7 +37,10 @@ fn main() -> io::Result<()> {
             .expect("UTF-8 font stem");
         !stem.ends_with("-u3099") && !stem.ends_with("-u309a")
     });
-    writeln!(output, "const BUILTIN_HAS_NON_DAKUTEN: bool = {has_non_dakuten};")?;
+    writeln!(
+        output,
+        "const BUILTIN_HAS_NON_DAKUTEN: bool = {has_non_dakuten};"
+    )?;
     writeln!(output, "static BUILTIN_FONTS: &[(&str, &str, &[u8])] = &[")?;
     let mut previous = None;
     for path in &paths {
@@ -45,7 +48,10 @@ fn main() -> io::Result<()> {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .expect("UTF-8 font stem");
-        assert!(previous != Some(class), "duplicate bundled gaiji font: {class}");
+        assert!(
+            previous != Some(class),
+            "duplicate bundled gaiji font: {class}"
+        );
         previous = Some(class);
         let file_name = path
             .file_name()
